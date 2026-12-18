@@ -1,0 +1,119 @@
+# despacho-contable
+
+Automatiza el cierre mensual de un despacho contable en México a partir de los XML de CFDI.
+
+Con un comando por cliente, o uno solo para toda la cartera, obtienes:
+
+- Lectura de CFDI 3.3 y 4.0: ingresos, egresos, pagos (complemento 2.0), nómina 1.2 y moneda extranjera.
+- Clasificación entre emitidos y recibidos, más **alertas de cruces fiscales**: PPD/PUE contra la forma de pago, uso S01, efectivo mayor a $2,000, proveedores en la lista 69-B, PPD sin complemento, duplicados y, de forma opcional, CFDI cancelados ante el SAT.
+- **IVA mensual en flujo de efectivo**, con retenciones y aplicación de saldo a favor.
+- **ISR provisional** para PM del régimen general (coeficiente de utilidad), PF con actividad empresarial (tarifa del art. 106) y RESICO PF (art. 113-E).
+- **Papel de trabajo de la DIOT** por proveedor: 16%, 8%, 0%, exento, IVA retenido, devoluciones e IVA no acreditable.
+- **Pólizas automáticas** cuadradas, con catálogo configurable y código agrupador del SAT, y **balanza** que arrastra los saldos del mes anterior.
+- **XML de contabilidad electrónica** (catálogo y balanza, Anexo 24 v1.3).
+- **Conciliación bancaria** del CSV del banco contra los CFDI.
+- Un libro de **Excel con todos los papeles de trabajo** por cliente y un **resumen de la cartera**.
+
+El análisis de mercado (Aspel, CONTPAQi, Contalink, Siigo, OneFacture, etc.) está en [ANALISIS.md](ANALISIS.md).
+
+## Instalación
+
+```bash
+cd despacho-contable
+python3 -m pip install -e ".[excel]"   # openpyxl es opcional; sin él se generan CSV
+```
+
+Requiere Python 3.10 o superior.
+
+## Prueba rápida con datos de ejemplo
+
+```bash
+python3 ejemplos/generar_ejemplos.py          # crea XML sintéticos, estado de cuenta y lista 69-B
+python3 -m despacho lote ejemplos/cartera.json
+```
+
+El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
+
+- `papeles_<RFC>_<AAAAMM>.xlsx`, con las hojas Resumen, Alertas, CFDI, IVA, ISR, DIOT, PPD_pendientes, Pólizas, Balanza y Conciliación
+- `<RFC><AAAA><MM>CT.xml` (catálogo) y `<RFC><AAAA><MM>BN.xml` (balanza)
+- `saldos_finales.json`, que el siguiente mes toma como saldos iniciales
+
+## Uso diario
+
+### Toda la cartera (recomendado)
+
+1. Organiza los XML descargados del SAT en una carpeta por cliente. Pueden ir mezclados emitidos y recibidos, y en subcarpetas.
+2. Exporta el estado de cuenta del banco a CSV con las columnas `Fecha,Descripcion,Cargo,Abono`. Los nombres de columna se pueden configurar con `columnas_banco`.
+3. Describe a tus clientes en un JSON, siguiendo el ejemplo [ejemplos/cartera.json](ejemplos/cartera.json):
+
+```json
+{
+  "anio": 2026, "mes": 11, "salida": "salida",
+  "lista_69b": "Listado_Completo_69-B.csv",
+  "clientes": [{
+    "rfc": "EKU9003173C9", "regimen": "pm",
+    "carpeta_xml": "xml/EKU9003173C9",
+    "estado_cuenta": "bancos/EKU9003173C9_2026-11.csv",
+    "coeficiente_utilidad": "0.1250",
+    "ingresos_acumulados_previos": "850000.00",
+    "pagos_provisionales_previos": "31500.00",
+    "cuentas_por_proveedor": {"XOJI740919U48": "gastos_generales"},
+    "tipos_operacion_diot": {"XOJI740919U48": "03"}
+  }]
+}
+```
+
+4. Ejecuta `python3 -m despacho lote cartera.json`.
+
+Valores de `regimen`: `pm`, `pf_empresarial` o `resico_pf`.
+
+### Un solo cliente
+
+```bash
+python3 -m despacho cierre --rfc EKU9003173C9 --xml ./xml/EKU --anio 2026 --mes 11 \
+    --banco ./banco_nov.csv --coeficiente 0.125 --lista-69b Listado_Completo_69-B.csv \
+    --validar-sat   # opcional: consulta en el SAT si cada CFDI está vigente o cancelado
+```
+
+### Calculadoras rápidas
+
+```bash
+python3 -m despacho isr-resico 40000 --retenido 100
+python3 -m despacho isr-pm 850900 0.125 --pagos-previos 31500
+python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
+```
+
+## Personalización
+
+- **Catálogo de cuentas:** pasa un JSON en `catalogo` con `clave: [num_cta, descripcion, codigo_agrupador, naturaleza]` para sobrescribir o agregar cuentas a `CATALOGO_BASE` (`despacho/polizas.py`).
+- **Cuenta por proveedor:** `cuentas_por_proveedor` en la configuración del cliente.
+- **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
+- **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.
+
+## Pruebas
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+## Estructura
+
+```
+despacho/
+  cfdi.py                     lectura de XML (CFDI 3.3/4.0, Pagos 2.0, Nómina 1.2)
+  clasificador.py             emitidos/recibidos, deducibilidad, alertas, saldos PPD
+  impuestos.py                IVA flujo de efectivo; ISR PM, PF, RESICO
+  diot.py                     papel de trabajo DIOT
+  polizas.py                  pólizas automáticas, catálogo, balanza
+  contabilidad_electronica.py XML Anexo 24 (catálogo y balanza 1.3)
+  conciliacion.py             estado de cuenta vs CFDI
+  sat.py                      estado del CFDI en el SAT y lista 69-B
+  cierre.py                   orquestador por cliente y por cartera
+  cli.py                      línea de comandos
+```
+
+## Advertencias
+
+- Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: proporción de IVA acreditable, deducciones sin CFDI, ajuste anual por inflación, PTU, estímulos fiscales, etc.
+- La DIOT 2025 usa un layout TXT de 54 campos. Aquí se generan los importes por proveedor, y el TXT debe armarse con la especificación oficial del SAT (está en el roadmap).
+- Los XML de ejemplo son sintéticos. No están sellados ni timbrados.
