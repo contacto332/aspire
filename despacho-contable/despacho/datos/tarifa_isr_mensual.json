@@ -1,0 +1,17 @@
+{
+  "descripcion": "Tarifa mensual art. 96 LISR (Anexo 8 RMF). Se usa también para pagos provisionales de personas físicas (art. 106), multiplicando límites y cuotas por el número de meses.",
+  "vigencia": "Publicada en el Anexo 8 de la RMF 2023. VERIFICAR contra el Anexo 8 de la RMF vigente antes de usar en declaraciones reales y, si cambió, actualizar este archivo.",
+  "renglones": [
+    {"limite_inferior": "0.01",       "cuota_fija": "0.00",       "porcentaje": "1.92"},
+    {"limite_inferior": "746.05",     "cuota_fija": "14.32",      "porcentaje": "6.40"},
+    {"limite_inferior": "6332.06",    "cuota_fija": "371.83",     "porcentaje": "10.88"},
+    {"limite_inferior": "11128.02",   "cuota_fija": "893.63",     "porcentaje": "16.00"},
+    {"limite_inferior": "12935.83",   "cuota_fija": "1182.88",    "porcentaje": "17.92"},
+    {"limite_inferior": "15487.72",   "cuota_fija": "1640.18",    "porcentaje": "21.36"},
+    {"limite_inferior": "31236.50",   "cuota_fija": "5004.12",    "porcentaje": "23.52"},
+    {"limite_inferior": "49233.01",   "cuota_fija": "9236.89",    "porcentaje": "30.00"},
+    {"limite_inferior": "93993.91",   "cuota_fija": "22665.17",   "porcentaje": "32.00"},
+    {"limite_inferior": "125325.21",  "cuota_fija": "32691.18",   "porcentaje": "34.00"},
+    {"limite_inferior": "375975.62",  "cuota_fija": "117912.32",  "porcentaje": "35.00"}
+  ]
+}

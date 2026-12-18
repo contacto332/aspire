@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "despacho-contable"
+version = "0.1.0"
+description = "Automatización del cierre mensual de un despacho contable en México (CFDI, IVA, ISR, DIOT, pólizas, contabilidad electrónica, conciliación bancaria)."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+excel = ["openpyxl>=3.1"]
+
+[project.scripts]
+despacho = "despacho.cli:main"
+
+[tool.setuptools.package-data]
+despacho = ["datos/*.json"]
