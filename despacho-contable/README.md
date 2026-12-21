@@ -92,6 +92,26 @@ python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
 - **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
 - **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.
 
+## Sugerencia de cuentas con Claude (opcional)
+
+Cada proveedor nuevo cae en "gastos generales" hasta que alguien le asigna su cuenta. El comando `sugerir-cuentas` manda a Claude los conceptos de las facturas de esos proveedores (descripción, clave de producto o servicio del SAT, uso CFDI e importe) junto con el catálogo del cliente, y devuelve por proveedor la cuenta sugerida, su nivel de confianza y una justificación.
+
+```bash
+python3 -m pip install -e ".[ia]"
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+
+despacho sugerir-cuentas --rfc EKU9003173C9 --xml clientes/EKU/xml \
+    --cuentas clientes/EKU/cuentas_proveedores.json --giro "Comercializadora de papelería"
+# Revisa salida/EKU9003173C9/sugerencias_cuentas.xlsx y, si estás de acuerdo:
+despacho sugerir-cuentas ... --aplicar
+```
+
+- **No modifica la contabilidad por sí mismo.** `--aplicar` sólo agrega al JSON de `--cuentas` las sugerencias de confianza **alta**, nunca sobrescribe una asignación existente y no aplica las marcadas como posible no deducible. El JSON resultante se usa como `cuentas_por_proveedor` en la configuración del cliente.
+- **Sólo cuentas del catálogo.** La respuesta se restringe con un esquema JSON a las claves de cuentas de gasto (código agrupador 5xx o 6xx) del catálogo del cliente: Claude no puede inventar cuentas.
+- **Privacidad.** El RFC del proveedor nunca se envía. Sí se envían el nombre del proveedor y los conceptos de sus facturas; con `--sin-nombres` sólo viajan los conceptos. El modelo por defecto, `claude-opus-5-6`, requiere que la organización de Anthropic tenga retención de datos de 30 días; con retención cero usa `--modelo claude-opus-5-5`.
+- Se activa el *fallback* del lado del servidor de Anthropic: si el modelo principal declina una solicitud, la API la reintenta con otro modelo en la misma llamada.
+- Se envían hasta 40 proveedores por solicitud y sólo los que no tienen cuenta asignada, así que el costo baja conforme se completa el mapeo.
+
 ## Pruebas y calidad
 
 ```bash
@@ -115,6 +135,7 @@ despacho/
   contabilidad_electronica.py XML Anexo 24 (catálogo y balanza 1.3)
   conciliacion.py             estado de cuenta vs CFDI
   sat.py                      estado del CFDI en el SAT y lista 69-B
+  clasificador_ia.py          sugerencia de cuenta por proveedor con Claude (opcional)
   cierre.py                   orquestador por cliente y por cartera
   cli.py                      línea de comandos
 ```

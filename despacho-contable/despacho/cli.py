@@ -61,6 +61,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pagos-previos", default="0")
     p.add_argument("--retenciones", default="0")
 
+    p = sub.add_parser("sugerir-cuentas",
+                       help="Sugiere con Claude la cuenta contable de proveedores nuevos (requiere el extra [ia])")
+    p.add_argument("--rfc", required=True)
+    p.add_argument("--xml", required=True, help="Carpeta con los XML del cliente")
+    p.add_argument("--anio", type=int, help="Limitar a un año (con --mes)")
+    p.add_argument("--mes", type=int, help="Limitar a un mes")
+    p.add_argument("--cuentas", help="JSON {RFC: clave_de_cuenta} con las asignaciones ya hechas")
+    p.add_argument("--catalogo", help="JSON del catálogo de cuentas del cliente")
+    p.add_argument("--giro", default="", help="Actividad del cliente, mejora la clasificación")
+    p.add_argument("--sin-nombres", action="store_true",
+                   help="No enviar el nombre del proveedor, sólo los conceptos de las facturas")
+    p.add_argument("--modelo", default=None, help="Modelo de Claude (por defecto claude-opus-5-6)")
+    p.add_argument("--aplicar", action="store_true",
+                   help="Agrega al JSON de --cuentas las sugerencias de confianza alta")
+    p.add_argument("--salida", default="salida")
+
     a = ap.parse_args(argv)
     D = Decimal
     if a.cmd == "cierre":
@@ -90,6 +106,59 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "isr-pf":
         _imprimir(impuestos.isr_pf_actividad_empresarial(D(a.ingresos_acumulados), D(a.deducciones_acumuladas),
                                                          a.mes, D(a.pagos_previos), D(a.retenciones)))
+    elif a.cmd == "sugerir-cuentas":
+        return _sugerir_cuentas(a)
+    return 0
+
+
+def _sugerir_cuentas(a: argparse.Namespace) -> int:
+    from .cfdi import leer_carpeta
+    from .clasificador import clasificar, filtrar_periodo
+    from .clasificador_ia import MODELO_POR_DEFECTO, ErrorClasificacionIA, aplicar_sugerencias, sugerir_cuentas
+    from .polizas import cargar_catalogo
+
+    if (a.anio is None) != (a.mes is None):
+        print("--anio y --mes van juntos", file=sys.stderr)
+        return 2
+    rfc = a.rfc.upper()
+    ruta_cuentas = Path(a.cuentas) if a.cuentas else None
+    cuentas: dict[str, str] = (json.loads(ruta_cuentas.read_text(encoding="utf-8"))
+                               if ruta_cuentas and ruta_cuentas.exists() else {})
+    clasificados, _alertas = clasificar(leer_carpeta(a.xml)[0], rfc)
+    if a.anio is not None:
+        clasificados = filtrar_periodo(clasificados, a.anio, a.mes)
+    try:
+        sugerencias = sugerir_cuentas(clasificados, cargar_catalogo(a.catalogo), cuentas,
+                                      modelo=a.modelo or MODELO_POR_DEFECTO, enviar_nombres=not a.sin_nombres,
+                                      giro=a.giro)
+    except ErrorClasificacionIA as ex:
+        print(f"Error: {ex}", file=sys.stderr)
+        return 1
+    except Exception as ex:
+        # Errores tipados del SDK (anthropic.AuthenticationError, RateLimitError, APIConnectionError...).
+        # Se importan aquí para que la CLI funcione sin el extra [ia] en los demás comandos.
+        import anthropic
+        if isinstance(ex, anthropic.AuthenticationError):
+            print("Sin credenciales válidas de Claude: ejecuta `ant auth login` o define ANTHROPIC_API_KEY",
+                  file=sys.stderr)
+            return 1
+        if isinstance(ex, anthropic.APIError):
+            print(f"Error de la API de Claude: {ex}", file=sys.stderr)
+            return 1
+        raise
+    filas = [s.como_dict() for s in sugerencias]
+    destino = Path(a.salida) / rfc / "sugerencias_cuentas.xlsx"
+    archivos = escribir_libro({"Sugerencias_IA": filas}, destino) if filas else []
+    resultado: dict = {"proveedores_sugeridos": len(filas), "archivos": [str(x) for x in archivos],
+                       "sugerencias": filas}
+    if a.aplicar:
+        if not ruta_cuentas:
+            print("--aplicar necesita --cuentas para saber dónde guardar", file=sys.stderr)
+            return 2
+        nuevo = aplicar_sugerencias(cuentas, sugerencias)
+        ruta_cuentas.write_text(json.dumps(nuevo, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+        resultado["aplicadas"] = len(nuevo) - len(cuentas)
+    _imprimir(resultado)
     return 0
 
 

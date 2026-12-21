@@ -13,7 +13,9 @@ dependencies = []
 excel = ["openpyxl>=3.1"]
 # Recomendado: endurece la lectura de XML de terceros (entidades externas / "billion laughs").
 seguro = ["defusedxml>=0.7"]
-completo = ["openpyxl>=3.1", "defusedxml>=0.7"]
+# Sugerencia de cuentas con Claude (``despacho sugerir-cuentas``).
+ia = ["anthropic>=2.24"]
+completo = ["openpyxl>=3.1", "defusedxml>=0.7", "anthropic>=2.24"]
 dev = ["openpyxl>=3.1", "defusedxml>=0.7", "ruff>=0.6", "mypy>=1.10"]
 
 [project.scripts]
