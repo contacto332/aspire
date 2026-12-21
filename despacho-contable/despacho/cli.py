@@ -22,7 +22,8 @@ def _imprimir(d) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="despacho", description="Automatización de cierre mensual para despachos contables (México).")
+    ap = argparse.ArgumentParser(
+        prog="despacho", description="Automatización de cierre mensual para despachos contables (México).")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("cierre", help="Cierre mensual de un cliente")

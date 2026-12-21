@@ -18,6 +18,8 @@ para eso se usa ``columna_importe``.
 from __future__ import annotations
 
 import csv
+import math
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -122,12 +124,20 @@ def conciliar(movimientos: list[Movimiento], candidatos: list[Candidato],
     tolerancia y fecha dentro de ±``dias_tolerancia``, el que (1) tenga su RFC o folio
     en la descripción y (2) esté más cerca en fecha y luego en importe.
     """
-    libres = list(candidatos)
+    # Índice por importe en pesos enteros: un movimiento sólo se compara contra los CFDI
+    # cuyos importes caen dentro de la tolerancia, en vez de contra todos (O(n·m)).
+    radio = int(math.ceil(tolerancia_importe))
+    indice: dict[int, list[Candidato]] = defaultdict(list)
+    for c in candidatos:
+        indice[int(c.importe)].append(c)
     conciliados, sin_cfdi = [], []
     for m in sorted(movimientos, key=lambda x: x.fecha):
         desc = m.descripcion.upper()
+        base = int(m.importe)
         opciones = [
-            c for c in libres
+            c
+            for llave in range(base - radio, base + radio + 1)
+            for c in indice.get(llave, ())
             if abs(c.importe - m.importe) <= tolerancia_importe and abs((c.fecha - m.fecha).days) <= dias_tolerancia
         ]
         if not opciones:
@@ -138,6 +148,7 @@ def conciliar(movimientos: list[Movimiento], candidatos: list[Candidato],
             abs((c.fecha - m.fecha).days),
             abs(c.importe - m.importe),
         ))
-        libres.remove(mejor)
+        indice[int(mejor.importe)].remove(mejor)
         conciliados.append((m, mejor))
+    libres = [c for lista in indice.values() for c in lista]
     return {"conciliados": conciliados, "movimientos_sin_cfdi": sin_cfdi, "cfdi_sin_movimiento": libres}

@@ -12,7 +12,8 @@ def _u(semilla: str) -> str:
     return str(_uuid.uuid5(_uuid.NAMESPACE_URL, semilla)).upper()
 
 
-def _imp(iva: Decimal, base: Decimal, ret_isr=Decimal(0), ret_iva=Decimal(0), tasa="0.160000") -> str:
+def _imp(iva: Decimal, base: Decimal, ret_isr=Decimal(0), ret_iva=Decimal(0), tasa="0.160000",
+         ieps=Decimal(0)) -> str:
     ret = ""
     if ret_isr or ret_iva:
         partes = []
@@ -21,19 +22,22 @@ def _imp(iva: Decimal, base: Decimal, ret_isr=Decimal(0), ret_iva=Decimal(0), ta
         if ret_iva:
             partes.append(f'<cfdi:Retencion Impuesto="002" Importe="{ret_iva:.2f}"/>')
         ret = f'<cfdi:Retenciones>{"".join(partes)}</cfdi:Retenciones>'
-    return (f'<cfdi:Impuestos TotalImpuestosTrasladados="{iva:.2f}">{ret}<cfdi:Traslados>'
+    t_ieps = (f'<cfdi:Traslado Base="{base:.2f}" Impuesto="003" TipoFactor="Cuota" TasaOCuota="1.000000" '
+              f'Importe="{ieps:.2f}"/>' if ieps else "")
+    return (f'<cfdi:Impuestos TotalImpuestosTrasladados="{iva + ieps:.2f}">{ret}<cfdi:Traslados>'
             f'<cfdi:Traslado Base="{base:.2f}" Impuesto="002" TipoFactor="Tasa" TasaOCuota="{tasa}" Importe="{iva:.2f}"/>'
-            f'</cfdi:Traslados></cfdi:Impuestos>')
+            f'{t_ieps}</cfdi:Traslados></cfdi:Impuestos>')
 
 
 def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: str, subtotal: str,
                 metodo="PUE", forma="03", uso="G03", tasa="0.16", ret_isr="0", ret_iva="0",
                 nombre_emisor="EMISOR", nombre_receptor="RECEPTOR", folio="1", moneda="MXN",
-                tipo_cambio="1", relacionado: str | None = None) -> tuple[str, bytes]:
+                tipo_cambio="1", relacionado: str | None = None, ieps="0") -> tuple[str, bytes]:
     sub = Decimal(subtotal)
+    imp_ieps = Decimal(ieps)
     iva = (sub * Decimal(tasa)).quantize(Decimal("0.01"))
     r_isr, r_iva = Decimal(ret_isr), Decimal(ret_iva)
-    total = sub + iva - r_isr - r_iva
+    total = sub + iva + imp_ieps - r_isr - r_iva
     u = _u(semilla)
     rel = (f'<cfdi:CfdiRelacionados TipoRelacion="01"><cfdi:CfdiRelacionado UUID="{relacionado}"/></cfdi:CfdiRelacionados>'
            if relacionado else "")
@@ -46,7 +50,7 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
            f'RegimenFiscalReceptor="601" UsoCFDI="{uso}"/>'
            f'<cfdi:Conceptos><cfdi:Concepto ClaveProdServ="84111506" Cantidad="1" ClaveUnidad="E48" '
            f'Descripcion="Servicio" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="02"/></cfdi:Conceptos>'
-           f'{_imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}")}'
+           f'{_imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}", imp_ieps)}'
            f'<cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')
     return u, xml.encode("utf-8")

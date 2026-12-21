@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
-from .cfdi import CERO, IMPUESTO_ISR, IMPUESTO_IVA
+from .cfdi import CERO, IMPUESTO_IEPS, IMPUESTO_ISR, IMPUESTO_IVA
 from .clasificador import (
     COBRO, GASTO, INGRESO, NC_EMITIDA, NC_RECIBIDA, NOMINA, PAGO, Clasificado,
 )
@@ -33,6 +33,7 @@ CATALOGO_BASE: dict[str, tuple[str, str, str, str]] = {
     "acreedores":             ("205-01", "Acreedores diversos", "205.01", "A"),
     "iva_trasladado_cobrado": ("208-01", "IVA trasladado cobrado", "208.01", "A"),
     "iva_trasladado_no_cobrado": ("209-01", "IVA trasladado no cobrado", "209.01", "A"),
+    "ieps_trasladado":        ("208-02", "IEPS trasladado cobrado", "208.02", "A"),
     "isr_retenido_sueldos":   ("216-01", "ISR retenido por sueldos y salarios", "216.01", "A"),
     "isr_retenido_terceros":  ("216-03", "ISR retenido por servicios profesionales", "216.03", "A"),
     "iva_retenido_terceros":  ("216-10", "IVA retenido", "216.10", "A"),
@@ -119,6 +120,7 @@ def generar_polizas(clasificados: list[Clasificado],
             p.cargo("iva_retenido_clientes", c.retenido(IMPUESTO_IVA))
             p.abono("ventas", c.subtotal_neto_mxn)
             p.abono("iva_trasladado_no_cobrado" if c.metodo_pago == "PPD" else "iva_trasladado_cobrado", iva)
+            p.abono("ieps_trasladado", c.trasladado(IMPUESTO_IEPS))
             if c.metodo_pago != "PPD":
                 # PUE: se considera cobrada en el acto, se salda contra bancos.
                 p.cargo("bancos", c.total_mxn)
@@ -127,11 +129,19 @@ def generar_polizas(clasificados: list[Clasificado],
             p = nueva("D", k, "Nota de crédito emitida")
             p.cargo("devoluciones_ventas", c.subtotal_neto_mxn)
             p.cargo("iva_trasladado_cobrado", iva)
+            p.cargo("ieps_trasladado", c.trasladado(IMPUESTO_IEPS))
             p.abono("clientes", c.total_mxn)
         elif k.categoria == GASTO:
             p = nueva("D", k, "Factura recibida")
-            p.cargo(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn)
-            p.cargo("iva_pendiente_pago" if c.metodo_pago == "PPD" else "iva_acreditable_pagado", iva)
+            # El IEPS trasladado sólo es acreditable para quien también causa IEPS; para la
+            # mayoría de los clientes del despacho forma parte del costo del gasto.
+            p.cargo(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn + c.trasladado(IMPUESTO_IEPS))
+            if c.metodo_pago == "PPD":
+                # El IVA queda pendiente hasta el pago; el complemento decide si se acredita.
+                p.cargo("iva_pendiente_pago", iva)
+            else:
+                # IVA de un gasto no deducible no es acreditable (art. 5 fr. I LIVA): es costo.
+                p.cargo("iva_acreditable_pagado" if k.deducible else "gastos_no_deducibles", iva)
             p.abono("isr_retenido_terceros", c.retenido(IMPUESTO_ISR))
             p.abono("iva_retenido_terceros", c.retenido(IMPUESTO_IVA))
             p.abono("proveedores", c.total_mxn)
@@ -141,7 +151,7 @@ def generar_polizas(clasificados: list[Clasificado],
         elif k.categoria == NC_RECIBIDA:
             p = nueva("D", k, "Nota de crédito recibida")
             p.cargo("proveedores", c.total_mxn)
-            p.abono(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn)
+            p.abono(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn + c.trasladado(IMPUESTO_IEPS))
             p.abono("iva_acreditable_pagado", iva)
         elif k.categoria == COBRO:
             p = nueva("I", k, "Cobro (complemento de pago)")
@@ -160,13 +170,17 @@ def generar_polizas(clasificados: list[Clasificado],
                           + c.pagos_totales.get("TotalTrasladosImpuestoIVA8", CERO))
             p.cargo("proveedores", monto)
             p.abono("bancos", monto)
-            p.cargo("iva_acreditable_pagado", iva_pagado)
+            iva_no_acreditable = (iva_pagado * k.fraccion_no_deducible).quantize(DOS)
+            p.cargo("iva_acreditable_pagado", iva_pagado - iva_no_acreditable)
+            p.cargo("gastos_no_deducibles", iva_no_acreditable)
             p.abono("iva_pendiente_pago", iva_pagado)
         elif k.categoria == NOMINA:
             n = c.nomina
-            percepciones = n.get("total_percepciones", CERO) + n.get("total_otros_pagos", CERO)
-            isr = n.get("isr_retenido", CERO)
-            otras = n.get("total_deducciones", CERO) - isr
+            if n is None:
+                continue
+            percepciones = n.total_percepciones + n.total_otros_pagos
+            isr = n.isr_retenido
+            otras = n.total_deducciones - isr
             p = nueva("E", k, "Nómina")
             p.cargo("sueldos", c.mxn(percepciones))
             p.abono("isr_retenido_sueldos", c.mxn(isr))

@@ -8,6 +8,7 @@ deducciones sin CFDI, ajustes por inflación, PTU, estímulos, etc.).
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from dataclasses import dataclass, asdict
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -93,7 +94,9 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
             acreditable -= c.iva_trasladado()
         elif k.categoria == PAGO:
             iva, ret = _iva_pago(k)
-            acreditable += iva
+            no_acred = _r(iva * k.fraccion_no_deducible)
+            acreditable += iva - no_acred
+            no_acreditable += no_acred
             ret_terceros += ret
 
     neto = trasladado - ret_clientes - acreditable
@@ -133,7 +136,7 @@ def deducciones_pagadas(clasificados: list[Clasificado], anio: int, mes: int) ->
         elif k.categoria == NC_RECIBIDA:
             total -= c.subtotal_neto_mxn
         elif k.categoria == PAGO:
-            total += _base_pago(k)
+            total += _base_pago(k) * (1 - k.fraccion_no_deducible)
     return _r(total)
 
 
@@ -198,6 +201,11 @@ def isr_pm_provisional(ingresos_acumulados: Decimal, coeficiente_utilidad: Decim
     }
 
 
+@lru_cache(maxsize=8)
+def _tarifa_cacheada(ruta: str) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
+    return tuple(cargar_tarifa(ruta))
+
+
 def cargar_tarifa(ruta: str | Path | None = None) -> list[tuple[Decimal, Decimal, Decimal]]:
     ruta = Path(ruta) if ruta else Path(__file__).parent / "datos" / "tarifa_isr_mensual.json"
     datos = json.loads(ruta.read_text(encoding="utf-8"))
@@ -209,7 +217,8 @@ def cargar_tarifa(ruta: str | Path | None = None) -> list[tuple[Decimal, Decimal
 
 def aplicar_tarifa(base: Decimal, meses: int = 1, tarifa=None) -> Decimal:
     """Aplica la tarifa mensual elevada a ``meses`` (art. 106 LISR, pagos provisionales PF)."""
-    tarifa = tarifa or cargar_tarifa()
+    # Se cachea la tarifa por defecto: en lote se aplica cientos de veces por cartera.
+    tarifa = tarifa or _tarifa_cacheada(str(Path(__file__).parent / "datos" / "tarifa_isr_mensual.json"))
     if base <= 0:
         return CERO
     # Se toma el renglón con el mayor límite inferior (×meses) que no excede la base.

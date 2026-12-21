@@ -44,6 +44,9 @@ class Clasificado:
     contraparte_nombre: str
     deducible: bool = True
     motivos_no_deducible: list[str] = field(default_factory=list)
+    # Sólo para complementos de pago recibidos: parte del pago (0 a 1) que liquida facturas
+    # no deducibles. Su IVA no es acreditable aunque el complemento en sí no tenga defectos.
+    fraccion_no_deducible: Decimal = Decimal("0")
 
 
 def categorizar(c: CFDI, rfc: str) -> Clasificado:
@@ -123,8 +126,40 @@ def clasificar(
 
         resultado.append(k)
 
+    _propagar_deducibilidad_a_pagos(resultado)
     alertas.extend(_ppd_sin_complemento(resultado))
     return resultado, alertas
+
+
+def _propagar_deducibilidad_a_pagos(clasificados: list[Clasificado]) -> None:
+    """Hereda a cada complemento de pago recibido la deducibilidad de las facturas que liquida.
+
+    Ejemplo: una factura PPD de un proveedor en la lista 69-B se paga el mes siguiente con un
+    complemento. El complemento no tiene defecto propio, pero el IVA que ampara viene de una
+    operación no deducible. Se calcula la proporción por importe pagado (ImpPagado de cada
+    DoctoRelacionado). Si la factura original no está en el lote, se respeta lo que diga el
+    propio complemento (p. ej. proveedor 69-B).
+    """
+    facturas = {k.cfdi.uuid: k for k in clasificados if k.categoria == GASTO}
+    for k in clasificados:
+        if k.categoria != PAGO:
+            continue
+        if not k.deducible:
+            k.fraccion_no_deducible = Decimal("1")
+            continue
+        total = no_deducible = CERO
+        for p in k.cfdi.pagos:
+            for d in p.documentos:
+                total += d.imp_pagado
+                original = facturas.get(d.uuid)
+                if original is not None and not original.deducible:
+                    no_deducible += d.imp_pagado
+                    for m in original.motivos_no_deducible:
+                        if m not in k.motivos_no_deducible:
+                            k.motivos_no_deducible.append(f"Paga factura no deducible: {m}")
+        if total > CERO and no_deducible > CERO:
+            k.fraccion_no_deducible = no_deducible / total
+            k.deducible = no_deducible < total
 
 
 def saldos_ppd(clasificados: list[Clasificado]) -> list[dict]:

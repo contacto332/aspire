@@ -11,9 +11,30 @@ dependencies = []
 
 [project.optional-dependencies]
 excel = ["openpyxl>=3.1"]
+# Recomendado: endurece la lectura de XML de terceros (entidades externas / "billion laughs").
+seguro = ["defusedxml>=0.7"]
+completo = ["openpyxl>=3.1", "defusedxml>=0.7"]
+dev = ["openpyxl>=3.1", "defusedxml>=0.7", "ruff>=0.6", "mypy>=1.10"]
 
 [project.scripts]
 despacho = "despacho.cli:main"
 
 [tool.setuptools.package-data]
 despacho = ["datos/*.json"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "S"]
+# S314: el parseo XML pasa por defusedxml cuando está instalado (ver cfdi.py).
+# S310: urlopen sólo se usa contra la URL fija del servicio del SAT (sat.py).
+ignore = ["S314", "S310"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true

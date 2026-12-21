@@ -33,8 +33,8 @@ def generar_catalogo_xml(rfc: str, anio: int, mes: int, catalogo: dict[str, tupl
     })
     cuentas = sorted(catalogo.values(), key=lambda c: c[0])
     # Se generan las cuentas de mayor (nivel 1) a partir del prefijo "NNN" de cada subcuenta.
-    mayores = {}
-    for num, desc, agrup, natur in cuentas:
+    mayores: dict[str, tuple[str, str]] = {}
+    for num, _desc, agrup, natur in cuentas:
         mayor = num.split("-")[0]
         mayores.setdefault(mayor, (agrup.split(".")[0], natur))
     for mayor, (agrup, natur) in sorted(mayores.items()):

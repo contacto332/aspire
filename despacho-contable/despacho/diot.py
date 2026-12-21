@@ -99,6 +99,9 @@ def generar_diot(clasificados: list[Clasificado], anio: int, mes: int,
         elif k.categoria == PAGO:
             r = renglon(k)
             _sumar_pago(r, k)
+            t = c.pagos_totales
+            iva = t.get("TotalTrasladosImpuestoIVA16", CERO) + t.get("TotalTrasladosImpuestoIVA8", CERO)
+            r.iva_no_acreditable += (iva * k.fraccion_no_deducible).quantize(Decimal("0.01"))
             r.uuids.append(c.uuid)
         elif k.categoria == NC_RECIBIDA:
             r = renglon(k)

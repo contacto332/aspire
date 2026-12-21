@@ -20,8 +20,10 @@ El análisis de mercado (Aspel, CONTPAQi, Contalink, Siigo, OneFacture, etc.) es
 
 ```bash
 cd despacho-contable
-python3 -m pip install -e ".[excel]"   # openpyxl es opcional; sin él se generan CSV
+python3 -m pip install -e ".[completo]"   # openpyxl (Excel) + defusedxml (lectura segura de XML)
 ```
+
+Ambas dependencias son opcionales: sin `openpyxl` se generan CSV, y sin `defusedxml` se usa el lector XML de la biblioteca estándar. Se recomienda instalar `defusedxml` porque los XML vienen de terceros.
 
 Requiere Python 3.10 o superior.
 
@@ -90,11 +92,16 @@ python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
 - **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
 - **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.
 
-## Pruebas
+## Pruebas y calidad
 
 ```bash
+python3 -m pip install -e ".[dev]"
 python3 -m unittest discover -s tests -t .
+ruff check .
+mypy despacho
 ```
+
+El workflow `.github/workflows/despacho-contable.yml` corre lo mismo en GitHub Actions (Python 3.10 y 3.13, con y sin dependencias opcionales) cuando cambia esta carpeta.
 
 ## Estructura
 

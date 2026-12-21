@@ -26,11 +26,20 @@ Referencia: Anexo 20 de la RMF (http://omawww.sat.gob.mx/tramitesyservicios/Pagi
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterable, Iterator
+
+try:
+    # Los XML vienen de terceros (proveedores, clientes, portales). defusedxml bloquea
+    # entidades externas y la expansión exponencial de entidades ("billion laughs").
+    # Si no está instalado se usa la biblioteca estándar, que no resuelve entidades
+    # externas pero depende de los límites de expat para la expansión.
+    from defusedxml.ElementTree import fromstring as _fromstring, parse as _parse
+except ImportError:  # pragma: no cover - dependencia opcional
+    _fromstring, _parse = ET.fromstring, ET.parse
 
 CERO = Decimal("0")
 IMPUESTO_ISR = "001"
@@ -118,6 +127,17 @@ class Pago:
 
 
 @dataclass
+class Nomina:
+    fecha_pago: str = ""
+    total_percepciones: Decimal = CERO
+    total_deducciones: Decimal = CERO
+    total_otros_pagos: Decimal = CERO
+    isr_retenido: Decimal = CERO
+    curp: str = ""
+    num_empleado: str = ""
+
+
+@dataclass
 class CFDI:
     version: str
     uuid: str
@@ -144,7 +164,7 @@ class CFDI:
     retenciones: list[Retencion] = field(default_factory=list)
     pagos: list[Pago] = field(default_factory=list)
     pagos_totales: dict[str, Decimal] = field(default_factory=dict)
-    nomina: dict[str, Decimal | str] = field(default_factory=dict)
+    nomina: Nomina | None = None
     conceptos: list[dict[str, str]] = field(default_factory=list)
     relacionados: list[str] = field(default_factory=list)
     archivo: str = ""
@@ -166,6 +186,10 @@ class CFDI:
              if t.impuesto == IMPUESTO_IVA and (tasa is None or t.tasa == tasa)),
             CERO,
         ))
+
+    def trasladado(self, impuesto: str) -> Decimal:
+        """Total trasladado de un impuesto (p. ej. IEPS "003"), en MXN."""
+        return self.mxn(sum((t.importe for t in self.traslados if t.impuesto == impuesto), CERO))
 
     def base_iva(self, tasa: Decimal | None = None, exento: bool = False) -> Decimal:
         return self.mxn(sum(
@@ -215,9 +239,10 @@ def _leer_impuestos(raiz: ET.Element) -> tuple[list[Traslado], list[Retencion]]:
     if traslados and all(t.base == CERO for t in traslados):
         bases: dict[tuple[str, Decimal | None], Decimal] = {}
         for c in (_hijos(_hijo(raiz, "Conceptos"), "Concepto")):
-            for t in _hijos(_hijo(_hijo(c, "Impuestos"), "Traslados"), "Traslado"):
-                clave = (t.get("Impuesto", ""), _dec(t.get("TasaOCuota")) if t.get("TasaOCuota") else None)
-                bases[clave] = bases.get(clave, CERO) + _dec(t.get("Base"))
+            for nodo in _hijos(_hijo(_hijo(c, "Impuestos"), "Traslados"), "Traslado"):
+                tasa = nodo.get("TasaOCuota")
+                clave = (nodo.get("Impuesto", ""), _dec(tasa) if tasa else None)
+                bases[clave] = bases.get(clave, CERO) + _dec(nodo.get("Base"))
         for t in traslados:
             t.base = bases.get((t.impuesto, t.tasa), CERO)
     return traslados, retenciones
@@ -256,30 +281,30 @@ def _leer_pagos(raiz: ET.Element) -> tuple[list[Pago], dict[str, Decimal]]:
     return pagos, totales
 
 
-def _leer_nomina(raiz: ET.Element) -> dict[str, Decimal | str]:
+def _leer_nomina(raiz: ET.Element) -> Nomina | None:
     nom = _descendiente(raiz, "Nomina")
     if nom is None:
-        return {}
+        return None
     deducciones = _hijo(nom, "Deducciones")
     receptor = _hijo(nom, "Receptor")
-    return {
-        "fecha_pago": nom.get("FechaPago", ""),
-        "total_percepciones": _dec(nom.get("TotalPercepciones")),
-        "total_deducciones": _dec(nom.get("TotalDeducciones")),
-        "total_otros_pagos": _dec(nom.get("TotalOtrosPagos")),
-        "isr_retenido": _dec(deducciones.get("TotalImpuestosRetenidos")) if deducciones is not None else CERO,
-        "curp": receptor.get("Curp", "") if receptor is not None else "",
-        "num_empleado": receptor.get("NumEmpleado", "") if receptor is not None else "",
-    }
+    return Nomina(
+        fecha_pago=nom.get("FechaPago", ""),
+        total_percepciones=_dec(nom.get("TotalPercepciones")),
+        total_deducciones=_dec(nom.get("TotalDeducciones")),
+        total_otros_pagos=_dec(nom.get("TotalOtrosPagos")),
+        isr_retenido=_dec(deducciones.get("TotalImpuestosRetenidos")) if deducciones is not None else CERO,
+        curp=receptor.get("Curp", "") if receptor is not None else "",
+        num_empleado=receptor.get("NumEmpleado", "") if receptor is not None else "",
+    )
 
 
 def leer_cfdi(origen: str | Path | bytes) -> CFDI:
     """Lee un CFDI desde una ruta o desde bytes del XML."""
     if isinstance(origen, bytes):
-        raiz = ET.fromstring(origen)
+        raiz = _fromstring(origen)
         archivo = ""
     else:
-        raiz = ET.parse(origen).getroot()
+        raiz = _parse(origen).getroot()
         archivo = str(origen)
     if _local(raiz.tag) != "Comprobante":
         raise ValueError(f"No es un CFDI (nodo raíz {_local(raiz.tag)!r})")

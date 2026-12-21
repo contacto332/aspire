@@ -1,0 +1,37 @@
+# CI aislado para la herramienta despacho-contable (Python). No interactúa con los
+# workflows de Aspire: sólo se dispara cuando cambian archivos bajo despacho-contable/.
+name: despacho-contable
+
+on:
+  pull_request:
+    paths:
+      - "despacho-contable/**"
+      - ".github/workflows/despacho-contable.yml"
+  push:
+    branches: [main]
+    paths:
+      - "despacho-contable/**"
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: despacho-contable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e ".[dev]"
+      - run: ruff check .
+      - run: mypy despacho
+      - run: python -m unittest discover -s tests -t . -v
+      # Las pruebas también deben pasar sin dependencias opcionales (sólo biblioteca estándar).
+      - run: python -m pip uninstall -y openpyxl defusedxml && python -m unittest discover -s tests -t .

@@ -5,11 +5,10 @@ from __future__ import annotations
 import csv
 import io
 import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from .cfdi import CFDI
+from .cfdi import CFDI, _fromstring
 
 URL_CONSULTA = "https://consultaqr.facturaelectronica.sat.gob.mx/ConsultaCFDIService.svc"
 SOAP_ACTION = "http://tempuri.org/IConsultaCFDIService/Consulta"
@@ -23,7 +22,7 @@ def _sobre(c: CFDI) -> bytes:
         "<soapenv:Header/><soapenv:Body><tem:Consulta>"
         f"<tem:expresionImpresa>{escape(expresion)}</tem:expresionImpresa>"
         "</tem:Consulta></soapenv:Body></soapenv:Envelope>"
-    ).encode("utf-8")
+    ).encode()
 
 
 def consultar_estado(c: CFDI, timeout: float = 20) -> dict[str, str]:
@@ -37,7 +36,7 @@ def consultar_estado(c: CFDI, timeout: float = 20) -> dict[str, str]:
     req = urllib.request.Request(URL_CONSULTA, data=_sobre(c), method="POST", headers={
         "Content-Type": "text/xml; charset=utf-8", "SOAPAction": SOAP_ACTION})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        raiz = ET.fromstring(r.read())
+        raiz = _fromstring(r.read())
     resultado = {}
     for e in raiz.iter():
         nombre = e.tag.rsplit("}", 1)[-1]
@@ -77,12 +76,13 @@ def cargar_lista_69b(ruta: str | Path) -> dict[str, str]:
         texto = datos.decode("latin-1")
     lineas = texto.splitlines()
     inicio = next(
-        (i for i, l in enumerate(lineas) if "RFC" in l.upper() and "SITUACI" in l.upper()), None)
+        (i for i, linea in enumerate(lineas) if "RFC" in linea.upper() and "SITUACI" in linea.upper()), None)
     if inicio is None:
         raise ValueError("No se encontró el encabezado RFC/Situación en el archivo 69-B")
     lector = csv.DictReader(io.StringIO("\n".join(lineas[inicio:])))
-    col_rfc = next(c for c in lector.fieldnames if c.strip().upper() == "RFC")
-    col_sit = next(c for c in lector.fieldnames if "SITUACI" in c.upper())
+    columnas = lector.fieldnames or []
+    col_rfc = next(c for c in columnas if c.strip().upper() == "RFC")
+    col_sit = next(c for c in columnas if "SITUACI" in c.upper())
     return {
         (f[col_rfc] or "").strip().upper(): (f[col_sit] or "").strip()
         for f in lector if f.get(col_rfc)

@@ -155,7 +155,11 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     hojas = {
         "Resumen": [{"concepto": k, "valor": v} for k, v in resumen.items()],
         "Alertas": [vars(a) for a in alertas] + [
-            {"nivel": "error", "uuid": "", "rfc_contraparte": "", "mensaje": f"{r}: {m}"} for r, m in errores],
+            {"nivel": "error", "uuid": "", "rfc_contraparte": "", "mensaje": f"{r}: {m}"} for r, m in errores] + [
+            # Una póliza descuadrada suele indicar impuestos que el generador no reconoce
+            # (p. ej. impuestos locales, complemento ImpuestosLocales): requiere revisión manual.
+            {"nivel": "error", "uuid": p.uuid, "rfc_contraparte": "",
+             "mensaje": f"Póliza {p.tipo}-{p.numero} descuadrada por {p.diferencia}"} for p in descuadres],
         "CFDI": [_fila_cfdi(k) for k in del_mes],
         "IVA": [{"concepto": k, "importe": v} for k, v in iva.como_dict().items()],
         "ISR": [{"concepto": k, "valor": v} for k, v in isr.items()],

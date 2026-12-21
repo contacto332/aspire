@@ -10,11 +10,12 @@ from despacho.clasificador import COBRO, GASTO, INGRESO, NC_EMITIDA, NOMINA, cla
 from despacho.conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from despacho.diot import generar_diot
 from despacho.polizas import CATALOGO_BASE, balanza, generar_polizas
+from despacho.reportes import escribir_csv, escribir_libro
 from despacho.sat import cargar_lista_69b
 
 from tests.fabrica import (
     CLIENTE, ESTADO_CUENTA_NOV_2026, LISTA_69B, PROV_69B, PROV_HONORARIOS, PROV_PAPELERIA,
-    comprobante, escenario_noviembre_2026,
+    comprobante, escenario_noviembre_2026, pago,
 )
 
 
@@ -53,7 +54,7 @@ class LecturaTests(Base):
         self.assertEqual(p.pagos_totales["TotalTrasladosImpuestoIVA16"], D("1600.00"))
         self.assertEqual(p.pagos[0].documentos[0].saldo_insoluto, D("0.00"))
         n = next(c for c in self.cfdis if c.tipo == "N")
-        self.assertEqual(n.nomina["isr_retenido"], D("1000.00"))
+        self.assertEqual(n.nomina.isr_retenido, D("1000.00"))
 
     def test_duplicados_se_reportan(self):
         original = next((self.dir / "xml" / "emitidos").glob("A120.xml"))
@@ -135,6 +136,62 @@ class DiotPolizasTests(Base):
         self.assertTrue(all(p.diferencia == 0 for p in polizas))
         filas = balanza(polizas, CATALOGO_BASE)
         self.assertEqual(sum(f["debe"] for f in filas), sum(f["haber"] for f in filas))
+
+
+class RegresionTests(Base):
+    def _con_pago_a_69b(self):
+        """Agrega el pago en diciembre de la factura PPD del proveedor 69-B."""
+        factura = next(c for c in self.cfdis if c.emisor_rfc == PROV_69B)
+        _, x = pago(semilla="pago69b", fecha="2026-12-05T10:00:00", emisor=PROV_69B, receptor=CLIENTE,
+                    uuid_factura=factura.uuid, monto="2320.00", base16="2000.00", iva16="320.00")
+        cfdis = [*self.cfdis, leer_cfdi(x)]
+        return clasificar(cfdis, CLIENTE, lista_69b=self.lista)[0]
+
+    def test_iva_de_complemento_que_paga_factura_no_deducible_no_se_acredita(self):
+        r = impuestos.calcular_iva(self._con_pago_a_69b(), 2026, 12)
+        self.assertEqual((r.iva_acreditable_pagado, r.iva_no_acreditable), (D("0.00"), D("320.00")))
+
+    def test_complemento_hereda_no_deducibilidad_aunque_el_proveedor_no_este_en_69b(self):
+        # Sin lista 69-B la factura PPD es deducible; si el mismo pago liquidara una factura
+        # en efectivo no deducible, la fracción se calcula por importe pagado.
+        factura = next(c for c in self.cfdis if c.emisor_rfc == PROV_PAPELERIA)
+        _, x = pago(semilla="pago-efectivo", fecha="2026-12-05T10:00:00", emisor=PROV_PAPELERIA, receptor=CLIENTE,
+                    uuid_factura=factura.uuid, monto="3480.00", base16="3000.00", iva16="480.00")
+        clas, _ = clasificar([*self.cfdis, leer_cfdi(x)], CLIENTE)
+        k = next(k for k in clas if k.categoria == "pago_efectuado")
+        self.assertEqual(k.fraccion_no_deducible, D("1"))
+
+    def test_polizas_con_complemento_no_deducible_cuadran(self):
+        polizas = generar_polizas(self._con_pago_a_69b())
+        self.assertTrue(all(p.diferencia == 0 for p in polizas))
+        movs = {m.cuenta: m for p in polizas if p.concepto.startswith("Pago a proveedor") for m in p.movimientos}
+        self.assertEqual(movs["gastos_no_deducibles"].cargo, D("320.00"))
+
+    def test_iva_de_gasto_pue_no_deducible_va_a_gasto(self):
+        polizas = generar_polizas(self.clas)
+        papeleria = next(p for p in polizas if PROV_PAPELERIA in p.concepto)
+        cuentas = {m.cuenta for m in papeleria.movimientos}
+        self.assertIn("gastos_no_deducibles", cuentas)
+        self.assertNotIn("iva_acreditable_pagado", cuentas)
+
+    def test_ieps_cuadra_polizas(self):
+        _, venta = comprobante(semilla="ieps-v", tipo="I", fecha="2026-11-03T10:00:00", emisor=CLIENTE,
+                               receptor=PROV_PAPELERIA, subtotal="1000", ieps="80")
+        _, compra = comprobante(semilla="ieps-c", tipo="I", fecha="2026-11-03T10:00:00", emisor=PROV_PAPELERIA,
+                                receptor=CLIENTE, subtotal="500", ieps="40")
+        clas, _ = clasificar([leer_cfdi(venta), leer_cfdi(compra)], CLIENTE)
+        polizas = generar_polizas(clas)
+        self.assertEqual([p.diferencia for p in polizas], [D("0"), D("0")])
+
+    def test_textos_que_parecen_formula_no_se_ejecutan(self):
+        filas = [{"nombre": "=HYPERLINK(\"http://x\")", "importe": D("-1.00")}]
+        csv_ruta = escribir_csv(filas, self.dir / "f.csv")
+        self.assertIn("'=HYPERLINK", csv_ruta.read_text(encoding="utf-8-sig"))
+        (xlsx,) = escribir_libro({"H": filas}, self.dir / "f.xlsx")
+        if xlsx.suffix == ".xlsx":
+            from openpyxl import load_workbook
+            celda = load_workbook(xlsx)["H"]["A2"]
+            self.assertEqual((celda.value, celda.data_type), ("=HYPERLINK(\"http://x\")", "s"))
 
 
 class ConciliacionTests(Base):
