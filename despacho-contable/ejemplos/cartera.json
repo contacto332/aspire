@@ -1,0 +1,21 @@
+{
+  "anio": 2026,
+  "mes": 11,
+  "salida": "salida",
+  "lista_69b": "Listado_Completo_69-B.csv",
+  "clientes": [
+    {
+      "rfc": "EKU9003173C9",
+      "nombre": "Cliente de ejemplo, S.A. de C.V.",
+      "regimen": "pm",
+      "carpeta_xml": "xml/EKU9003173C9",
+      "estado_cuenta": "bancos/EKU9003173C9_2026-11.csv",
+      "coeficiente_utilidad": "0.1250",
+      "ingresos_acumulados_previos": "850000.00",
+      "pagos_provisionales_previos": "31500.00",
+      "saldo_iva_a_favor": "0",
+      "cuentas_por_proveedor": {"XOJI740919U48": "gastos_generales"},
+      "tipos_operacion_diot": {"XOJI740919U48": "03"}
+    }
+  ]
+}
