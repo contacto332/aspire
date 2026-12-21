@@ -8,7 +8,7 @@ Con un comando por cliente, o uno solo para toda la cartera, obtienes:
 - Clasificación entre emitidos y recibidos, más **alertas de cruces fiscales**: PPD/PUE contra la forma de pago, uso S01, efectivo mayor a $2,000, proveedores en la lista 69-B, PPD sin complemento, duplicados y, de forma opcional, CFDI cancelados ante el SAT.
 - **IVA mensual en flujo de efectivo**, con retenciones y aplicación de saldo a favor.
 - **ISR provisional** para PM del régimen general (coeficiente de utilidad), PF con actividad empresarial (tarifa del art. 106) y RESICO PF (art. 113-E).
-- **Papel de trabajo de la DIOT** por proveedor: 16%, 8%, 0%, exento, IVA retenido, devoluciones e IVA no acreditable.
+- **DIOT**: papel de trabajo por proveedor (16%, 8%, 0%, exento, no objeto, IVA retenido, devoluciones e IVA no acreditable) y **TXT de carga masiva con el formato 2025 de 54 campos**, listo para la plataforma del SAT.
 - **Pólizas automáticas** cuadradas, con catálogo configurable y código agrupador del SAT, y **balanza** que arrastra los saldos del mes anterior.
 - **XML de contabilidad electrónica** (catálogo y balanza, Anexo 24 v1.3).
 - **Conciliación bancaria** del CSV del banco contra los CFDI.
@@ -38,6 +38,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 
 - `papeles_<RFC>_<AAAAMM>.xlsx`, con las hojas Resumen, Alertas, CFDI, IVA, ISR, DIOT, PPD_pendientes, Pólizas, Balanza y Conciliación
 - `<RFC><AAAA><MM>CT.xml` (catálogo) y `<RFC><AAAA><MM>BN.xml` (balanza)
+- `DIOT_<RFC>_<AAAAMM>.txt`, el archivo de carga masiva de la DIOT (54 campos, UTF-8)
 - `saldos_finales.json`, que el siguiente mes toma como saldos iniciales
 
 ## Uso diario
@@ -68,6 +69,12 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 4. Ejecuta `python3 -m despacho lote cartera.json`.
 
 Valores de `regimen`: `pm`, `pf_empresarial` o `resico_pf`.
+
+Opciones de la DIOT por cliente:
+
+- `tipos_operacion_diot`: RFC → clave de operación (`02` enajenación de bienes, `03` servicios profesionales, `06` uso o goce temporal de bienes, `08` importación por transferencia virtual, `85` otros). Si no se indica, se usa `03` cuando el proveedor retiene ISR y `85` en los demás casos.
+- `regiones_frontera_diot`: RFC → `"norte"` o `"sur"` para los actos al 8%. El CFDI no dice la región, así que por defecto se declaran en la frontera norte.
+- `diot_efectos_fiscales`: campo 54 del TXT; `true` (por defecto) manifiesta que sí se dio efectos fiscales a los comprobantes.
 
 ### Un solo cliente
 
@@ -130,7 +137,7 @@ despacho/
   cfdi.py                     lectura de XML (CFDI 3.3/4.0, Pagos 2.0, Nómina 1.2)
   clasificador.py             emitidos/recibidos, deducibilidad, alertas, saldos PPD
   impuestos.py                IVA flujo de efectivo; ISR PM, PF, RESICO
-  diot.py                     papel de trabajo DIOT
+  diot.py                     papel de trabajo y TXT de la DIOT (formato 2025)
   polizas.py                  pólizas automáticas, catálogo, balanza
   contabilidad_electronica.py XML Anexo 24 (catálogo y balanza 1.3)
   conciliacion.py             estado de cuenta vs CFDI
@@ -143,5 +150,5 @@ despacho/
 ## Advertencias
 
 - Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: proporción de IVA acreditable, deducciones sin CFDI, ajuste anual por inflación, PTU, estímulos fiscales, etc.
-- La DIOT 2025 usa un layout TXT de 54 campos. Aquí se generan los importes por proveedor, y el TXT debe armarse con la especificación oficial del SAT (está en el roadmap).
+- El TXT de la DIOT sigue el [instructivo de carga masiva del SAT de enero de 2025](https://wu1pteprostadeclara.blob.core.windows.net/plantillas-imagenes/AyudaCargaMasiva77.pdf), sección 3. Los importes de IVA acreditable y no acreditable se reportan como monto del IVA, redondeado al peso. Quedan vacíos los campos que el sistema no calcula: importaciones con pedimento, IVA acreditable por proporción y los de actividades exentas o no objeto del contribuyente. Los proveedores extranjeros no emiten CFDI, así que no aparecen solos; si los agregas a mano necesitan NIF y país. Revisa la hoja Alertas antes de subir el archivo: el SAT rechaza todo el TXT si un renglón no cumple.
 - Los XML de ejemplo son sintéticos. No están sellados ni timbrados.

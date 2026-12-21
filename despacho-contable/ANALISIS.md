@@ -28,7 +28,7 @@
 | 4 | Controlar facturas PPD contra sus complementos de pago (cuentas por cobrar y por pagar) | 20–40 min | ✅ |
 | 5 | Calcular el IVA en flujo de efectivo (trasladado, acreditable, retenciones, saldo a favor) | 20–40 min | ✅ |
 | 6 | Calcular el pago provisional de ISR (PM, PF con actividad empresarial, RESICO PF) | 15–30 min | ✅ |
-| 7 | Preparar la DIOT por proveedor | 20–60 min | ✅ Papel de trabajo. El TXT de 54 campos queda en el roadmap. |
+| 7 | Preparar la DIOT por proveedor | 20–60 min | ✅ Papel de trabajo y TXT de carga masiva de 54 campos (formato 2025). |
 | 8 | Capturar las pólizas de ingresos, egresos, pagos y nómina | 1–3 h | ✅ Póliza automática por cada CFDI, cuadrada |
 | 9 | Hacer la balanza de comprobación | 15 min | ✅ Arrastra los saldos del mes anterior |
 | 10 | Generar el XML del catálogo y de la balanza (Anexo 24) | 15 min | ✅ |
@@ -57,9 +57,9 @@ C# o Java también serían opciones sólidas para un producto comercial de escri
 ## 5. Roadmap sugerido (siguientes iteraciones)
 
 1. **Descarga masiva por web service del SAT** con e.firma, programada por cliente.
-2. **TXT de la DIOT con el layout de 54 campos** (vigente desde 2025), mapeado contra las "Especificaciones de los campos para crear el archivo .txt" oficiales del SAT.
+2. ✅ **TXT de la DIOT con el layout de 54 campos** (vigente desde 2025), según el instructivo de carga masiva del SAT de enero de 2025.
 3. **Layouts de importación de pólizas** propios de COI y CONTPAQi, para importar directo a esos sistemas.
-4. **Clasificación de gastos con IA** según la descripción de los conceptos y la clave de producto o servicio, para sugerir la cuenta cuando el proveedor es nuevo.
+4. ✅ **Clasificación de gastos con IA** según la descripción de los conceptos y la clave de producto o servicio, para sugerir la cuenta cuando el proveedor es nuevo.
 5. **Opinión de cumplimiento y Buzón Tributario:** un recordatorio y un tablero de vencimientos por cliente.
 6. **Portal web** (FastAPI) donde el cliente sube su estado de cuenta y ve su resumen mensual.
 7. **Nómina:** conciliar el ISR retenido por nómina contra la declaración y calcular el ISN estatal.

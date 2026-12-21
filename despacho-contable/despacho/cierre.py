@@ -17,7 +17,7 @@ from .cfdi import CERO, leer_carpeta
 from .clasificador import INGRESO, NC_EMITIDA, clasificar, filtrar_periodo, saldos_ppd
 from .conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from .contabilidad_electronica import generar_balanza_xml, generar_catalogo_xml
-from .diot import generar_diot
+from .diot import escribir_txt_diot, generar_diot, generar_txt_diot
 from .polizas import balanza, cargar_catalogo, generar_polizas, polizas_a_filas
 from .reportes import escribir_libro
 
@@ -33,6 +33,10 @@ class ConfigCliente:
     catalogo: str | None = None
     cuentas_por_proveedor: dict[str, str] = field(default_factory=dict)
     tipos_operacion_diot: dict[str, str] = field(default_factory=dict)
+    # RFC -> "norte" | "sur": región fronteriza de los actos al 8% (por defecto "norte").
+    regiones_frontera_diot: dict[str, str] = field(default_factory=dict)
+    # Campo 54 del TXT de la DIOT: manifiesto de que se dio efectos fiscales a los comprobantes.
+    diot_efectos_fiscales: bool = True
     saldo_iva_a_favor: str = "0"
     # Datos acumulados de meses anteriores para ISR provisional:
     coeficiente_utilidad: str = "0"
@@ -124,6 +128,9 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     generar_catalogo_xml(cfg.rfc, anio, mes, catalogo, salida / f"{cfg.rfc}{anio}{mes:02d}CT.xml")
     generar_balanza_xml(cfg.rfc, anio, mes, filas_balanza, salida / f"{cfg.rfc}{anio}{mes:02d}BN.xml")
 
+    txt_diot, problemas_diot = generar_txt_diot(diot, cfg.diot_efectos_fiscales, cfg.regiones_frontera_diot)
+    escribir_txt_diot(txt_diot, salida / f"DIOT_{cfg.rfc}_{anio}{mes:02d}.txt")
+
     hojas: dict[str, list[dict]] = {}
     conc = None
     if cfg.estado_cuenta:
@@ -144,7 +151,7 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     resumen = {
         "rfc": cfg.rfc, "nombre": cfg.nombre, "periodo": f"{anio}-{mes:02d}",
         "xml_leidos": len(cfdis), "xml_con_error": len(errores), "cfdi_del_mes": len(del_mes),
-        "alertas_error": sum(a.nivel == "error" for a in alertas),
+        "alertas_error": sum(a.nivel == "error" for a in alertas) + len(problemas_diot),
         "alertas_advertencia": sum(a.nivel == "advertencia" for a in alertas),
         "iva_a_cargo": iva.iva_a_cargo, "iva_saldo_a_favor": iva.iva_saldo_a_favor,
         "iva_retenido_por_enterar": iva.iva_retenido_a_terceros_por_enterar,
@@ -159,7 +166,10 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
             # Una póliza descuadrada suele indicar impuestos que el generador no reconoce
             # (p. ej. impuestos locales, complemento ImpuestosLocales): requiere revisión manual.
             {"nivel": "error", "uuid": p.uuid, "rfc_contraparte": "",
-             "mensaje": f"Póliza {p.tipo}-{p.numero} descuadrada por {p.diferencia}"} for p in descuadres],
+             "mensaje": f"Póliza {p.tipo}-{p.numero} descuadrada por {p.diferencia}"} for p in descuadres] + [
+            # El SAT rechaza el TXT completo si un renglón no cumple el instructivo: se revisa antes de subirlo.
+            {"nivel": "error", "uuid": "", "rfc_contraparte": "", "mensaje": f"DIOT TXT: {m}"}
+            for m in problemas_diot],
         "CFDI": [_fila_cfdi(k) for k in del_mes],
         "IVA": [{"concepto": k, "importe": v} for k, v in iva.como_dict().items()],
         "ISR": [{"concepto": k, "valor": v} for k, v in isr.items()],
