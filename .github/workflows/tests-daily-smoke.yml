@@ -26,8 +26,14 @@ permissions:
   contents: read
 
 jobs:
+  # The smoke test installs the newest daily CLI from the official feed but runs the
+  # E2E tests from this checkout. In a fork that lags upstream, the tests expect older
+  # template output (e.g. `#:sdk Aspire.AppHost.Sdk@` in apphost.cs) than the daily
+  # CLI now generates, so the run fails for reasons unrelated to the fork. Run only in
+  # microsoft/aspire, matching the guard upstream carries.
   build_cli_e2e_image:
     name: Build CLI E2E Docker image
+    if: ${{ github.repository == 'microsoft/aspire' }}
     uses: ./.github/workflows/build-cli-e2e-image.yml
     with:
       includePolyglotImages: false
@@ -35,6 +41,7 @@ jobs:
   smoke-test:
     name: CLI Smoke Test (${{ inputs.quality || 'dev' }})
     needs: build_cli_e2e_image
+    if: ${{ github.repository == 'microsoft/aspire' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
