@@ -54,6 +54,11 @@ on:
 
 jobs:
   fetch-data:
+    # Only the upstream repository has the milestone, memory branch, wiki and agent
+    # credentials this workflow needs. In a fork the scheduled run finds no milestone
+    # PRs and then fails on the docs-repo query (HTTP 502 from the GraphQL search), so
+    # skip it there. Upstream microsoft/aspire carries the same guard.
+    if: github.repository == 'microsoft/aspire'
     runs-on: ubuntu-latest
     permissions:
       contents: read
