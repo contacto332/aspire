@@ -39,7 +39,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 - `papeles_<RFC>_<AAAAMM>.xlsx`, con las hojas Resumen, Alertas, CFDI, IVA, ISR, DIOT, PPD_pendientes, Pólizas, Balanza y Conciliación
 - `<RFC><AAAA><MM>CT.xml` (catálogo) y `<RFC><AAAA><MM>BN.xml` (balanza)
 - `DIOT_<RFC>_<AAAAMM>.txt`, el archivo de carga masiva de la DIOT (54 campos, UTF-8)
-- `saldos_finales.json`, que el siguiente mes toma como saldos iniciales
+- `saldos_finales.json`, que el siguiente mes toma como saldos iniciales, y `catalogo.json`, con las cuentas de esos saldos
 
 ## Uso diario
 
@@ -84,6 +84,41 @@ python3 -m despacho cierre --rfc EKU9003173C9 --xml ./xml/EKU --anio 2026 --mes 
     --validar-sat   # opcional: consulta en el SAT si cada CFDI está vigente o cancelado
 ```
 
+### Cierre mensual de IVA
+
+Cada cierre mensual registra una póliza que cancela el IVA trasladado cobrado, el acreditable pagado y el retenido por clientes, con los mismos importes del papel de trabajo:
+
+- Si resulta a cargo, el importe queda en `iva_por_pagar` (213-01).
+- Si resulta a favor, queda en `iva_a_favor` (113-10) y **se aplica solo en los meses siguientes**. `saldo_iva_a_favor` de la configuración únicamente abre el primer mes.
+
+El pago al SAT, una devolución o una compensación no nacen de un CFDI: regístralos como póliza manual.
+
+### Pólizas manuales y saldos iniciales
+
+`polizas_manuales` apunta a un JSON con las pólizas de todos los meses; cada cierre toma las de su periodo y rechaza las que no cuadran:
+
+```json
+[
+  {"fecha": "2026-12-17", "tipo": "E", "concepto": "Pago de IVA de noviembre",
+   "movimientos": [{"cuenta": "iva_por_pagar", "cargo": "944.00"}, {"cuenta": "bancos", "abono": "944.00"}]},
+  {"fecha": "2026-12-31", "ajuste_anual": true, "concepto": "Ajuste del ejercicio",
+   "movimientos": [{"cuenta": "gastos_generales", "cargo": "100.00"}, {"cuenta": "acreedores", "abono": "100.00"}]}
+]
+```
+
+`saldos_iniciales` apunta a un JSON `{"bancos": "1500.00", ...}` con los saldos del cliente al empezar a usar la herramienta.
+
+### Cierre anual
+
+```bash
+python3 -m despacho cierre-anual --rfc EKU9003173C9 --anio 2026 --polizas-manuales manuales.json
+python3 -m despacho lote cartera.json --anio 2026 --mes 13   # toda la cartera
+```
+
+Parte de los saldos de diciembre, registra las pólizas con `ajuste_anual`, cancela las cuentas de resultados y traspasa la utilidad o pérdida a ejercicios anteriores (304). Enero abre con esos saldos. Si corres enero antes del cierre anual, usa un cierre provisional y lo avisa: vuelve a correr enero al terminar.
+
+La balanza XML del mes 13 incluye los ajustes, pero no la cancelación de resultados. **Confirma este criterio con tu contador.** El ISR anual y la PTU no se calculan: captúralos como ajuste.
+
 ### Calculadoras rápidas
 
 ```bash
@@ -94,7 +129,20 @@ python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
 
 ## Personalización
 
-- **Catálogo de cuentas:** pasa un JSON en `catalogo` con `clave: [num_cta, descripcion, codigo_agrupador, naturaleza]` para sobrescribir o agregar cuentas a `CATALOGO_BASE` (`despacho/polizas.py`).
+- **Catálogo de cuentas:** pasa un JSON en `catalogo` con `clave: [num_cta, descripcion, codigo_agrupador, naturaleza]` para sobrescribir o agregar cuentas a `CATALOGO_BASE` (`despacho/polizas.py`). Se valida antes de escribir cualquier archivo.
+- **Cambios de cuentas:** decláralos en `_cambios`, dentro del mismo JSON, con el mes desde el que aplican. Al recalcular un mes anterior se usan las cuentas de ese mes. Con `reemplazada_por`, el saldo se traspasa con una póliza:
+
+  ```json
+  {
+    "renta": ["601-45", "Arrendamiento", "601.45", "D"],
+    "_cambios": [
+      {"desde": "2026-12", "clave": "bancos", "cuenta": ["102-05", "Bancos BBVA", "102.01", "D"]},
+      {"desde": "2027-01", "clave": "renta", "reemplazada_por": "gastos_generales"}
+    ]
+  }
+  ```
+
+  No borres una cuenta que tenga saldo ni le cambies la naturaleza: el cierre se detiene y explica cómo resolverlo. Si recalculas un mes y cambian sus saldos, el resumen indica qué meses posteriores hay que volver a correr.
 - **Cuenta por proveedor:** `cuentas_por_proveedor` en la configuración del cliente.
 - **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
 - **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.

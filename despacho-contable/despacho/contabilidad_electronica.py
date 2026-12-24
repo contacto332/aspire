@@ -23,6 +23,14 @@ def _fmt(x: Decimal) -> str:
     return f"{x:.2f}"
 
 
+def _naturaleza_mayores(catalogo: dict[str, tuple[str, str, str, str]]) -> dict[str, str]:
+    """Naturaleza de cada cuenta de mayor: la de su subcuenta con el número más bajo."""
+    mayores: dict[str, str] = {}
+    for num, _desc, _agrup, natur in sorted(catalogo.values(), key=lambda c: c[0]):
+        mayores.setdefault(num.split("-")[0], natur)
+    return mayores
+
+
 def generar_catalogo_xml(rfc: str, anio: int, mes: int, catalogo: dict[str, tuple[str, str, str, str]],
                          destino: str | Path) -> Path:
     ET.register_namespace("catalogocuentas", NS_CATALOGO)
@@ -50,8 +58,13 @@ def generar_catalogo_xml(rfc: str, anio: int, mes: int, catalogo: dict[str, tupl
 
 
 def generar_balanza_xml(rfc: str, anio: int, mes: int, filas_balanza: list[dict], destino: str | Path,
-                        tipo_envio: str = "N", fecha_mod_bal: str | None = None) -> Path:
-    """``tipo_envio``: N normal, C complementaria (requiere ``fecha_mod_bal`` AAAA-MM-DD)."""
+                        tipo_envio: str = "N", fecha_mod_bal: str | None = None,
+                        catalogo: dict[str, tuple[str, str, str, str]] | None = None) -> Path:
+    """``tipo_envio``: N normal, C complementaria (requiere ``fecha_mod_bal`` AAAA-MM-DD).
+
+    ``mes`` 13 es la balanza de cierre del ejercicio. ``catalogo`` da la naturaleza de las
+    cuentas de mayor; sin él se toma la de la primera subcuenta con movimientos.
+    """
     ET.register_namespace("BCE", NS_BALANZA)
     ET.register_namespace("xsi", XSI)
     attrs = {
@@ -64,13 +77,19 @@ def generar_balanza_xml(rfc: str, anio: int, mes: int, filas_balanza: list[dict]
         attrs["FechaModBal"] = fecha_mod_bal
     raiz = ET.Element(f"{{{NS_BALANZA}}}Balanza", attrs)
     # La balanza debe incluir también las cuentas de mayor que declara el catálogo; sus
-    # importes son la suma de sus subcuentas (todas comparten naturaleza en este catálogo).
+    # importes son la suma de sus subcuentas. Una subcuenta de naturaleza contraria a la de
+    # su mayor (p. ej. 304-02 pérdidas dentro de 304) resta en los saldos.
+    naturalezas = _naturaleza_mayores(catalogo or {})
     mayores: dict[str, dict] = {}
     for f in filas_balanza:
         m = mayores.setdefault(f["num_cta"].split("-")[0], {
             "num_cta": f["num_cta"].split("-")[0], "saldo_inicial": Decimal(0), "debe": Decimal(0),
             "haber": Decimal(0), "saldo_final": Decimal(0)})
-        for campo in ("saldo_inicial", "debe", "haber", "saldo_final"):
+        natur = naturalezas.setdefault(m["num_cta"], f["naturaleza"])
+        signo = 1 if f["naturaleza"] == natur else -1
+        for campo in ("saldo_inicial", "saldo_final"):
+            m[campo] += signo * f[campo]
+        for campo in ("debe", "haber"):
             m[campo] += f[campo]
     filas = sorted([*mayores.values(), *filas_balanza], key=lambda f: f["num_cta"])
     for f in filas:
