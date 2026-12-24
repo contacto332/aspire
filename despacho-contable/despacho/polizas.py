@@ -27,6 +27,7 @@ CATALOGO_BASE: dict[str, tuple[str, str, str, str]] = {
     "clientes":               ("105-01", "Clientes nacionales", "105.01", "D"),
     "iva_acreditable_pagado": ("118-01", "IVA acreditable pagado", "118.01", "D"),
     "iva_pendiente_pago":     ("119-01", "IVA pendiente de pago", "119.01", "D"),
+    "anticipo_proveedores":   ("120-01", "Anticipo a proveedores nacional", "120.01", "D"),
     "isr_retenido_clientes":  ("113-02", "ISR retenido por clientes (a favor)", "113.02", "D"),
     "iva_retenido_clientes":  ("113-01", "IVA retenido por clientes (a favor)", "113.01", "D"),
     "proveedores":            ("201-01", "Proveedores nacionales", "201.01", "A"),
@@ -128,31 +129,44 @@ def generar_polizas(clasificados: list[Clasificado],
         elif k.categoria == NC_EMITIDA:
             p = nueva("D", k, "Nota de crédito emitida")
             p.cargo("devoluciones_ventas", c.subtotal_neto_mxn)
-            p.cargo("iva_trasladado_cobrado", iva)
+            p.cargo("iva_trasladado_cobrado" if k.afecta_flujo else "iva_trasladado_no_cobrado", iva)
             p.cargo("ieps_trasladado", c.trasladado(IMPUESTO_IEPS))
             p.abono("clientes", c.total_mxn)
         elif k.categoria == GASTO:
-            p = nueva("D", k, "Factura recibida")
+            p = nueva("D", k, "Anticipo a proveedor" if c.es_anticipo else "Factura recibida")
+            # La factura del anticipo no va a la cuenta del gasto: queda en anticipo a
+            # proveedores hasta que llega la factura del bien o servicio.
+            cuenta = "anticipo_proveedores" if c.es_anticipo else _gasto(k, cuentas_por_proveedor)
             # El IEPS trasladado sólo es acreditable para quien también causa IEPS; para la
             # mayoría de los clientes del despacho forma parte del costo del gasto.
-            p.cargo(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn + c.trasladado(IMPUESTO_IEPS))
+            p.cargo(cuenta, c.subtotal_neto_mxn + c.trasladado(IMPUESTO_IEPS))
+            # Factura final que aplica un anticipo (opción A): el IVA del anticipo ya se
+            # acreditó al pagarlo, así que aquí sólo va la diferencia, y se abona el anticipo
+            # por su valor antes de impuestos. Lo que queda es el saldo real con el proveedor.
+            iva_factura = iva - k.anticipo_aplicado_iva
+            neto = c.total_mxn - k.anticipo_aplicado_base - k.anticipo_aplicado_iva
             if c.metodo_pago == "PPD":
                 # El IVA queda pendiente hasta el pago; el complemento decide si se acredita.
-                p.cargo("iva_pendiente_pago", iva)
+                p.cargo("iva_pendiente_pago", iva_factura)
             else:
                 # IVA de un gasto no deducible no es acreditable (art. 5 fr. I LIVA): es costo.
-                p.cargo("iva_acreditable_pagado" if k.deducible else "gastos_no_deducibles", iva)
+                p.cargo("iva_acreditable_pagado" if k.deducible else "gastos_no_deducibles", iva_factura)
+            p.abono("anticipo_proveedores", k.anticipo_aplicado_base)
             p.abono("isr_retenido_terceros", c.retenido(IMPUESTO_ISR))
             p.abono("iva_retenido_terceros", c.retenido(IMPUESTO_IVA))
-            p.abono("proveedores", c.total_mxn)
+            p.abono("proveedores", neto)
             if c.metodo_pago != "PPD":
-                p.cargo("proveedores", c.total_mxn)
-                p.abono("bancos", c.total_mxn)
+                p.cargo("proveedores", neto)
+                p.abono("bancos", neto)
         elif k.categoria == NC_RECIBIDA:
+            if k.aplicacion_en_factura:
+                # Su efecto ya está en el asiento de la factura final (abono al anticipo).
+                continue
             p = nueva("D", k, "Nota de crédito recibida")
             p.cargo("proveedores", c.total_mxn)
             p.abono(_gasto(k, cuentas_por_proveedor), c.subtotal_neto_mxn + c.trasladado(IMPUESTO_IEPS))
-            p.abono("iva_acreditable_pagado", iva)
+            # Si la nota sólo baja el saldo de una PPD, el IVA sale de lo pendiente de pago.
+            p.abono("iva_acreditable_pagado" if k.afecta_flujo else "iva_pendiente_pago", iva)
         elif k.categoria == COBRO:
             p = nueva("I", k, "Cobro (complemento de pago)")
             monto = sum((x.monto_mxn for x in c.pagos), CERO)

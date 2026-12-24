@@ -133,7 +133,9 @@ def generar_diot(clasificados: list[Clasificado], anio: int, mes: int,
             r = renglon(k)
             _sumar_pago(r, k)
             r.uuids.append(c.uuid)
-        elif k.categoria == NC_RECIBIDA:
+        elif k.categoria == NC_RECIBIDA and k.afecta_flujo:
+            # Una nota que sólo baja el saldo de una PPD (forma 99, o forma 30 sobre PPD) no es
+            # devolución de actos pagados: el REP ya ampara únicamente el saldo neto.
             r = renglon(k)
             r.devoluciones += c.subtotal_neto_mxn
             r.devoluciones_16 += c.base_iva(T16)
