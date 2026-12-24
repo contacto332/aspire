@@ -5,7 +5,7 @@ Automatiza el cierre mensual de un despacho contable en México a partir de los 
 Con un comando por cliente, o uno solo para toda la cartera, obtienes:
 
 - Lectura de CFDI 3.3 y 4.0: ingresos, egresos, pagos (complemento 2.0), nómina 1.2 y moneda extranjera.
-- Clasificación entre emitidos y recibidos, más **alertas de cruces fiscales**: PPD/PUE contra la forma de pago, uso S01, efectivo mayor a $2,000, proveedores en la lista 69-B, PPD sin complemento, duplicados y, de forma opcional, CFDI cancelados ante el SAT.
+- Clasificación entre emitidos y recibidos, más **alertas de cruces fiscales**: PPD/PUE contra la forma de pago, uso S01, efectivo mayor a $2,000, proveedores en la lista 69-B, PPD sin complemento, duplicados, REP mal emitidos y, de forma opcional, CFDI cancelados ante el SAT.
 - **IVA mensual en flujo de efectivo**, con retenciones y aplicación de saldo a favor.
 - **ISR provisional** para PM del régimen general (coeficiente de utilidad), PF con actividad empresarial (tarifa del art. 106) y RESICO PF (art. 113-E).
 - **DIOT**: papel de trabajo por proveedor (16%, 8%, 0%, exento, no objeto, IVA retenido, devoluciones e IVA no acreditable) y **TXT de carga masiva con el formato 2025 de 54 campos**, listo para la plataforma del SAT.
@@ -98,6 +98,32 @@ python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
 - **Cuenta por proveedor:** `cuentas_por_proveedor` en la configuración del cliente.
 - **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
 - **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.
+
+## Notas de crédito, anticipos a proveedores y REP
+
+**Notas de crédito.** Que una nota de crédito disminuya el IVA del mes (y las deducciones o ingresos en flujo de efectivo) depende de su forma de pago:
+
+| Forma de pago de la nota | ¿Disminuye el IVA del mes? |
+|---|---|
+| 99, por definir | No: sólo baja el saldo insoluto de la factura relacionada |
+| 30, aplicación de anticipos, sobre una factura **PPD** | No: el REP ya ampara sólo el saldo neto |
+| 30, aplicación de anticipos, sobre una factura **PUE** | Sí: la factura ya se tomó completa y el IVA del anticipo se tomó al pagarlo |
+| Cualquier otra | Sí |
+
+Si una nota con forma 30 no tiene su factura relacionada en el lote, no se resta y aparece una alerta.
+
+**Anticipos a proveedores.** La factura de anticipo (clave 84111506, descripción "Anticipo del bien o servicio") se registra en *Anticipo a proveedores* (120.01), no en la cuenta del gasto. La factura final, relacionada con tipo 07, abona el anticipo por su valor antes de impuestos y sólo lleva el IVA que falta. Ejemplo con anticipo de 10,000 + 1,600 y factura final PPD de 50,000 + 8,000:
+
+| Cuenta | Cargo | Abono |
+|---|---|---|
+| Gasto o activo | 50,000 | |
+| IVA pendiente de pago | 6,400 | |
+| Anticipo a proveedores | | 10,000 |
+| Proveedores | | 46,400 |
+
+Si la factura final es PUE, el IVA va a *IVA acreditable pagado* y el saldo se paga contra bancos. La nota de crédito con forma 30 que aplica el anticipo no genera póliza propia, porque su efecto ya está en ese asiento. Si la factura final llega sin esa nota en el lote, se registra completa y aparece una alerta.
+
+**REP.** El REP se registra en el mes de su `FechaPago` y sólo se toman los impuestos que trae. Aparece una alerta si un REP trae fechas de pago distintas entre sus nodos, si el IVA no corresponde a la tasa sobre la base, o si base + IVA − retenciones no cuadra con el monto pagado.
 
 ## Sugerencia de cuentas con Claude (opcional)
 

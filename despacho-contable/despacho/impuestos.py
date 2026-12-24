@@ -68,7 +68,9 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
 
     - Facturas PUE: se consideran cobradas/pagadas en el mes de emisión.
     - Facturas PPD: el IVA se toma de los complementos de pago del mes.
-    - Notas de crédito disminuyen el IVA del mes en que se emiten/reciben.
+    - Notas de crédito disminuyen el IVA del mes en que se emiten/reciben, salvo las que
+      sólo bajan el saldo de una factura (forma 99, o forma 30 sobre una PPD); ver
+      ``clasificador._regla_notas_credito``.
     - IVA de gastos marcados como no deducibles se reporta como no acreditable.
     """
     trasladado = ret_clientes = acreditable = no_acreditable = ret_terceros = CERO
@@ -77,7 +79,7 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
         if k.categoria == INGRESO and c.metodo_pago != "PPD":
             trasladado += c.iva_trasladado()
             ret_clientes += c.retenido(IMPUESTO_IVA)
-        elif k.categoria == NC_EMITIDA:
+        elif k.categoria == NC_EMITIDA and k.afecta_flujo:
             trasladado -= c.iva_trasladado()
             ret_clientes -= c.retenido(IMPUESTO_IVA)
         elif k.categoria == COBRO:
@@ -90,7 +92,7 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
             else:
                 no_acreditable += c.iva_trasladado()
             ret_terceros += c.retenido(IMPUESTO_IVA)
-        elif k.categoria == NC_RECIBIDA:
+        elif k.categoria == NC_RECIBIDA and k.afecta_flujo:
             acreditable -= c.iva_trasladado()
         elif k.categoria == PAGO:
             iva, ret = _iva_pago(k)
@@ -119,7 +121,7 @@ def ingresos_cobrados(clasificados: list[Clasificado], anio: int, mes: int) -> D
         c = k.cfdi
         if k.categoria == INGRESO and c.metodo_pago != "PPD":
             total += c.subtotal_neto_mxn
-        elif k.categoria == NC_EMITIDA:
+        elif k.categoria == NC_EMITIDA and k.afecta_flujo:
             total -= c.subtotal_neto_mxn
         elif k.categoria == COBRO:
             total += _base_pago(k)
@@ -133,7 +135,7 @@ def deducciones_pagadas(clasificados: list[Clasificado], anio: int, mes: int) ->
         c = k.cfdi
         if k.categoria == GASTO and c.metodo_pago != "PPD" and k.deducible:
             total += c.subtotal_neto_mxn
-        elif k.categoria == NC_RECIBIDA:
+        elif k.categoria == NC_RECIBIDA and k.afecta_flujo:
             total -= c.subtotal_neto_mxn
         elif k.categoria == PAGO:
             total += _base_pago(k) * (1 - k.fraccion_no_deducible)
