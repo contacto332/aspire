@@ -11,6 +11,11 @@ La segunda columna describe lo que hace hoy la herramienta; no es una recomendac
 | Proveedor 69-B Desvirtuado o Sentencia favorable | Sólo advierte | POR CONFIRMAR | |
 | PUE que no se pagó en el mes | La toma como pagada en el mes de emisión | POR CONFIRMAR | |
 | PPD pagada sin complemento | No acredita el IVA hasta tener el complemento | POR CONFIRMAR | |
+| Nota de crédito con forma 99 | No reduce el IVA del mes; sólo baja el saldo de la factura | Acordado con el despacho: igual que la herramienta | PR 5; falta anotar quién y cuándo |
+| Nota de crédito con forma 30 (aplica anticipo) | Reduce el IVA si la factura final es PUE; si es PPD, no | Acordado con el despacho: igual que la herramienta | PR 5; falta anotar quién y cuándo |
+| Anticipo a proveedor | Cuenta 120-01 hasta la factura final (opción A) | Acordado con el despacho: igual que la herramienta | PR 5; falta anotar quién y cuándo |
+| Anticipo de cliente | Venta normal, sin cuenta de anticipo | POR CONFIRMAR | |
+| REP con fechas de pago distintas | Todo en el mes del primer pago | POR CONFIRMAR | |
 | CFDI cancelado en un mes posterior | Al quitarlo, cambia el mes original | POR CONFIRMAR | |
 | Comisiones bancarias sin CFDI | No las registra | POR CONFIRMAR | |
 | Proveedor nuevo sin cuenta | Gastos generales | POR CONFIRMAR | |
