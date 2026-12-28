@@ -93,6 +93,24 @@ Cada cierre mensual registra una póliza que cancela el IVA trasladado cobrado, 
 
 El pago al SAT, una devolución o una compensación no nacen de un CFDI: regístralos como póliza manual.
 
+**Ingresos exentos.** Sólo si el mes tiene ingresos exentos cobrados se calcula la proporción de acreditamiento: actos gravados (incluida la tasa 0%) entre gravados más exentos. El IVA que no se acredita se registra como gasto y la DIOT usa los campos "por proporción". Se aplica a todos los gastos, porque el CFDI no dice cuáles son exclusivos de una actividad, y no excluye los valores del art. 5-C LIVA: el aviso del cierre pide revisarlo.
+
+### ISR de personas físicas con empleados o activos
+
+Con `pf_empresarial`, las deducciones del mes suman gastos pagados, nómina e inversiones; la hoja ISR las muestra por separado.
+
+- **Nómina:** por la fecha de pago del CFDI. De la parte exenta para el trabajador se deduce el 47%; usa `"factor_nomina_exenta": "0.53"` si las prestaciones no disminuyeron. No incluye "otros pagos".
+- **Inversiones:** una factura con uso I01 a I08 ya no se deduce de golpe. Captura el activo y se deduce por mes completo de uso:
+
+  ```json
+  "inversiones": [{"descripcion": "Laptop", "uuid": "UUID de la factura", "fecha_inicio": "2026-01-15",
+                   "monto": "24000.00", "tasa": "0.30"}]
+  ```
+
+  `monto` es el importe deducible sin IVA y `tasa` el porcentaje anual; los define el contador. Opcionales: `fecha_baja` y `factor_actualizacion` (INPC). Si falta registrar un activo pagado en el mes, el cierre avisa. Esto sólo afecta el ISR: la depreciación contable y el traspaso a la cuenta de activo siguen siendo pólizas manuales.
+
+`deducciones_acumuladas_previas` debe incluir también la nómina y las inversiones de los meses anteriores.
+
 ### Pólizas manuales y saldos iniciales
 
 `polizas_manuales` apunta a un JSON con las pólizas de todos los meses; cada cierre toma las de su periodo y rechaza las que no cuadran:
@@ -124,7 +142,7 @@ La balanza XML del mes 13 incluye los ajustes, pero no la cancelación de result
 ```bash
 python3 -m despacho isr-resico 40000 --retenido 100
 python3 -m despacho isr-pm 850900 0.125 --pagos-previos 31500
-python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
+python3 -m despacho isr-pf 120000 45000 3 --anio 2026 --pagos-previos 2500
 ```
 
 ## Uso con Claude Code
@@ -148,10 +166,10 @@ La skill [`cierre-mensual-mx`](../.claude/skills/cierre-mensual-mx/SKILL.md) gu�
 
   No borres una cuenta que tenga saldo ni le cambies la naturaleza: el cierre se detiene y explica cómo resolverlo. Si recalculas un mes y cambian sus saldos, el resumen indica qué meses posteriores hay que volver a correr.
 - **Cuenta por proveedor:** `cuentas_por_proveedor` en la configuración del cliente.
-- **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json`. **Verifica que corresponda al Anexo 8 de la RMF vigente.**
+- **Tarifa ISR:** `despacho/datos/tarifa_isr_mensual.json` tiene una tarifa por periodo y el cierre elige la del ejercicio: una para 2023 a 2025 y otra desde 2026. **Falta cotejarlas contra el Anexo 8 publicado en el DOF.** Cada enero, agrega la nueva si cambió y actualiza `verificado_hasta`; mientras tanto el cierre usa la última y avisa.
 - **Nuevos cruces fiscales:** agrega reglas en `despacho/clasificador.py`, función `clasificar`.
 
-## Notas de crédito, anticipos a proveedores y REP
+## Notas de crédito, anticipos y REP
 
 **Notas de crédito.** Que una nota de crédito disminuya el IVA del mes (y las deducciones o ingresos en flujo de efectivo) depende de su forma de pago:
 
@@ -174,6 +192,8 @@ Si una nota con forma 30 no tiene su factura relacionada en el lote, no se resta
 | Proveedores | | 46,400 |
 
 Si la factura final es PUE, el IVA va a *IVA acreditable pagado* y el saldo se paga contra bancos. La nota de crédito con forma 30 que aplica el anticipo no genera póliza propia, porque su efecto ya está en ese asiento. Si la factura final llega sin esa nota en el lote, se registra completa y aparece una alerta.
+
+**Anticipos de clientes.** Funcionan igual, del otro lado: la factura de anticipo que emites se registra en *Anticipo de clientes* (206.01), no en ventas, y la factura final lo cancela. El IVA se causa al cobrar el anticipo y el ISR lo considera ingreso desde entonces, sin duplicarlo en la factura final. Si se factura con otra clave o descripción, se registra como venta normal.
 
 **REP.** El REP se registra en el mes de su `FechaPago` y sólo se toman los impuestos que trae. Aparece una alerta si un REP trae fechas de pago distintas entre sus nodos, si el IVA no corresponde a la tasa sobre la base, o si base + IVA − retenciones no cuadra con el monto pagado.
 
@@ -215,6 +235,7 @@ despacho/
   cfdi.py                     lectura de XML (CFDI 3.3/4.0, Pagos 2.0, Nómina 1.2)
   clasificador.py             emitidos/recibidos, deducibilidad, alertas, saldos PPD
   impuestos.py                IVA flujo de efectivo; ISR PM, PF, RESICO
+  inversiones.py              deducción mensual de activos (personas físicas)
   diot.py                     papel de trabajo y TXT de la DIOT (formato 2025)
   polizas.py                  pólizas automáticas, catálogo, balanza
   contabilidad_electronica.py XML Anexo 24 (catálogo y balanza 1.3)
@@ -227,6 +248,6 @@ despacho/
 
 ## Advertencias
 
-- Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: proporción de IVA acreditable, deducciones sin CFDI, ajuste anual por inflación, PTU, estímulos fiscales, etc.
-- El TXT de la DIOT sigue el [instructivo de carga masiva del SAT de enero de 2025](https://wu1pteprostadeclara.blob.core.windows.net/plantillas-imagenes/AyudaCargaMasiva77.pdf), sección 3. Los importes de IVA acreditable y no acreditable se reportan como monto del IVA, redondeado al peso. Quedan vacíos los campos que el sistema no calcula: importaciones con pedimento, IVA acreditable por proporción y los de actividades exentas o no objeto del contribuyente. Los proveedores extranjeros no emiten CFDI, así que no aparecen solos; si los agregas a mano necesitan NIF y país. Revisa la hoja Alertas antes de subir el archivo: el SAT rechaza todo el TXT si un renglón no cumple.
+- Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: valores que excluye el art. 5-C LIVA, deducciones sin CFDI, ajuste anual por inflación, PTU, estímulos fiscales, etc.
+- El TXT de la DIOT sigue el [instructivo de carga masiva del SAT de enero de 2025](https://wu1pteprostadeclara.blob.core.windows.net/plantillas-imagenes/AyudaCargaMasiva77.pdf), sección 3. Los importes de IVA acreditable y no acreditable se reportan como monto del IVA, redondeado al peso. Quedan vacíos los campos que el sistema no calcula: importaciones con pedimento, los de actividades exentas o no objeto del contribuyente. Los proveedores extranjeros no emiten CFDI, así que no aparecen solos; si los agregas a mano necesitan NIF y país. Revisa la hoja Alertas antes de subir el archivo: el SAT rechaza todo el TXT si un renglón no cumple.
 - Los XML de ejemplo son sintéticos. No están sellados ni timbrados.

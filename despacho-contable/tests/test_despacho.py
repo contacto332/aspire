@@ -117,9 +117,9 @@ class ImpuestosTests(Base):
 
     def test_tarifa_pf(self):
         # Base mensual 10,000: 371.83 + (10,000 - 6,332.06) * 10.88% = 770.90
-        self.assertEqual(impuestos.aplicar_tarifa(D("10000")), D("770.90"))
+        self.assertEqual(impuestos.aplicar_tarifa(D("10000"), anio=2025), D("770.90"))
         # Mismo cálculo acumulado a 2 meses: límites y cuota ×2.
-        self.assertEqual(impuestos.aplicar_tarifa(D("20000"), meses=2), D("1541.80"))
+        self.assertEqual(impuestos.aplicar_tarifa(D("20000"), meses=2, anio=2025), D("1541.80"))
 
 
 class DiotPolizasTests(Base):

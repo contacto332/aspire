@@ -33,12 +33,17 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
                 metodo="PUE", forma="03", uso="G03", tasa="0.16", ret_isr="0", ret_iva="0",
                 nombre_emisor="EMISOR", nombre_receptor="RECEPTOR", folio="1", moneda="MXN",
                 tipo_cambio="1", relacionado: str | None = None, ieps="0", descripcion="Servicio",
-                tipo_relacion="01") -> tuple[str, bytes]:
+                tipo_relacion="01", exento=False) -> tuple[str, bytes]:
+    """``exento``: el concepto lleva IVA con TipoFactor "Exento" en vez de tasa."""
     sub = Decimal(subtotal)
+    tasa = "0" if exento else tasa
     imp_ieps = Decimal(ieps)
     iva = (sub * Decimal(tasa)).quantize(Decimal("0.01"))
     r_isr, r_iva = Decimal(ret_isr), Decimal(ret_iva)
     total = sub + iva + imp_ieps - r_isr - r_iva
+    impuestos = _imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}", imp_ieps)
+    if exento:
+        impuestos = impuestos.replace('TipoFactor="Tasa" TasaOCuota="0.000000" Importe="0.00"', 'TipoFactor="Exento"')
     u = _u(semilla)
     rel = (f'<cfdi:CfdiRelacionados TipoRelacion="{tipo_relacion}"><cfdi:CfdiRelacionado UUID="{relacionado}"/>'
            f'</cfdi:CfdiRelacionados>'
@@ -52,7 +57,7 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
            f'RegimenFiscalReceptor="601" UsoCFDI="{uso}"/>'
            f'<cfdi:Conceptos><cfdi:Concepto ClaveProdServ="84111506" Cantidad="1" ClaveUnidad="E48" '
            f'Descripcion="{descripcion}" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="02"/></cfdi:Conceptos>'
-           f'{_imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}", imp_ieps)}'
+           f'{impuestos}'
            f'<cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')
     return u, xml.encode("utf-8")
@@ -60,7 +65,7 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
 
 def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: str, monto: str,
          base16: str, iva16: str, saldo_anterior: str | None = None,
-         fecha_segundo_pago: str | None = None) -> tuple[str, bytes]:
+         fecha_segundo_pago: str | None = None, base_exenta: str | None = None) -> tuple[str, bytes]:
     """``fecha_segundo_pago`` agrega otro nodo Pago igual con esa fecha (REP mal emitido)."""
     u = _u(semilla)
     ant = Decimal(saldo_anterior or monto)
@@ -82,6 +87,7 @@ def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: 
            f'Descripcion="Pago" ValorUnitario="0" Importe="0" ObjetoImp="01"/></cfdi:Conceptos>'
            f'<cfdi:Complemento><pago20:Pagos Version="2.0">'
            f'<pago20:Totales TotalTrasladosBaseIVA16="{base16}" TotalTrasladosImpuestoIVA16="{iva16}" '
+           f'{f"""TotalTrasladosBaseIVAExento="{base_exenta}" """ if base_exenta else ""}'
            f'MontoTotalPagos="{monto}"/>'
            f'{nodos}</pago20:Pagos>'
            f'<tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
@@ -90,7 +96,8 @@ def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: 
 
 
 def nomina(*, semilla: str, fecha: str, emisor: str, empleado_rfc: str, percepciones: str,
-           isr: str, otras_deducciones: str) -> tuple[str, bytes]:
+           isr: str, otras_deducciones: str, exento: str = "0",
+           fecha_pago: str | None = None) -> tuple[str, bytes]:
     u = _u(semilla)
     p, i, o = Decimal(percepciones), Decimal(isr), Decimal(otras_deducciones)
     ded = i + o
@@ -104,9 +111,10 @@ def nomina(*, semilla: str, fecha: str, emisor: str, empleado_rfc: str, percepci
            f'<cfdi:Conceptos><cfdi:Concepto ClaveProdServ="84111505" Cantidad="1" ClaveUnidad="ACT" '
            f'Descripcion="Pago de nómina" ValorUnitario="{p:.2f}" Importe="{p:.2f}" Descuento="{ded:.2f}" '
            f'ObjetoImp="01"/></cfdi:Conceptos>'
-           f'<cfdi:Complemento><nomina12:Nomina Version="1.2" TipoNomina="O" FechaPago="{fecha[:10]}" '
+           f'<cfdi:Complemento><nomina12:Nomina Version="1.2" TipoNomina="O" FechaPago="{fecha_pago or fecha[:10]}" '
            f'TotalPercepciones="{p:.2f}" TotalDeducciones="{ded:.2f}">'
            f'<nomina12:Receptor Curp="XEXX010101HNEXXXA4" NumEmpleado="1"/>'
+           f'<nomina12:Percepciones TotalGravado="{p - Decimal(exento):.2f}" TotalExento="{Decimal(exento):.2f}"/>'
            f'<nomina12:Deducciones TotalOtrasDeducciones="{o:.2f}" TotalImpuestosRetenidos="{i:.2f}"/>'
            f'</nomina12:Nomina><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')

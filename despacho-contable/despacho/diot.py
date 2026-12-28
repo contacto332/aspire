@@ -65,6 +65,8 @@ class RenglonDIOT:
     iva_devoluciones_8: Decimal = CERO
     iva_no_acreditable_16: Decimal = CERO
     iva_no_acreditable_8: Decimal = CERO
+    # Proporción de acreditamiento del mes; None si no hubo ingresos exentos.
+    proporcion: Decimal | None = None
     # Sólo para proveedores extranjeros (tipo 05); los CFDI no traen estos datos.
     nif: str = ""
     pais: str = ""
@@ -96,7 +98,8 @@ def _sumar_pago(r: RenglonDIOT, k: Clasificado) -> None:
 
 
 def generar_diot(clasificados: list[Clasificado], anio: int, mes: int,
-                 tipos_operacion: dict[str, str] | None = None) -> list[RenglonDIOT]:
+                 tipos_operacion: dict[str, str] | None = None,
+                 proporcion: Decimal | None = None) -> list[RenglonDIOT]:
     """``tipos_operacion``: RFC -> clave de operación para sobrescribir la heurística."""
     tipos_operacion = tipos_operacion or {}
     renglones: dict[str, RenglonDIOT] = {}
@@ -104,7 +107,7 @@ def generar_diot(clasificados: list[Clasificado], anio: int, mes: int,
     def renglon(k: Clasificado) -> RenglonDIOT:
         rfc = k.contraparte_rfc
         if rfc not in renglones:
-            renglones[rfc] = RenglonDIOT(rfc, k.contraparte_nombre, tipo_tercero(rfc))
+            renglones[rfc] = RenglonDIOT(rfc, k.contraparte_nombre, tipo_tercero(rfc), proporcion=proporcion)
         return renglones[rfc]
 
     for k in filtrar_periodo(clasificados, anio, mes):
@@ -178,7 +181,9 @@ def renglon_a_campos(r: RenglonDIOT, region_8: str = "norte") -> tuple[list[str]
              nacional, no objeto sin establecimiento en territorio nacional
       54     manifiesto de efectos fiscales (se completa en ``generar_txt_diot``)
 
-    Lo que este sistema no calcula (importaciones con pedimento, prorrateo de IVA,
+    Si el mes tiene proporción de acreditamiento, todo el IVA que cumple requisitos se reporta en
+    los campos "por proporción"; el CFDI no dice qué gastos son exclusivos de actos gravados.
+    Lo que este sistema no calcula (importaciones con pedimento,
     actividades exentas o no objeto del contribuyente) se deja vacío.
     """
     problemas: list[str] = []
@@ -233,7 +238,12 @@ def renglon_a_campos(r: RenglonDIOT, region_8: str = "norte") -> tuple[list[str]
         acreditable = iva - iva_dev - no_acred
         if acreditable != CERO and base == CERO:
             problemas.append(f"campo {acred}: IVA acreditable sin valor de actos en el campo {valor}")
-        poner(acred, acreditable)
+        if r.proporcion is None:
+            poner(acred, acreditable)
+        else:
+            por_proporcion = (acreditable * r.proporcion).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            poner(acred + 1, por_proporcion)
+            poner(no_cumple - 1, acreditable - por_proporcion)
         poner(no_cumple, no_acred)
 
     poner(48, r.iva_retenido)

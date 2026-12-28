@@ -24,12 +24,13 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 | `estado_cuenta` | CSV del banco de ese mes |
 | `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Acumulado del ejercicio **hasta el mes anterior**; en enero, `0` |
 | `pagos_provisionales_previos` | Pagos provisionales del ejercicio según las declaraciones presentadas; en enero, `0` |
+| `inversiones` (pf_empresarial) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
 | `coeficiente_utilidad` (pm) | Última declaración anual que corresponda; lo da el contador |
 | `perdidas_pendientes` | Pérdidas por amortizar; las da el contador |
 | `saldos_iniciales`, `saldo_iva_a_favor` | Sólo en el primer mes que se procesa |
 | `polizas_manuales` | Pagos al SAT, comisiones, depreciación, ajustes: lo que no tiene CFDI |
 
-La herramienta **no** arrastra los acumulados de ISR. El IVA a favor y los saldos contables sí.
+La herramienta **no** arrastra los acumulados de ISR. Con `pf_empresarial`, `deducciones_acumuladas_previas` incluye también nómina e inversiones de los meses anteriores. El IVA a favor y los saldos contables sí.
 
 ## 2. Ejecutar
 
@@ -80,7 +81,7 @@ Sin `openpyxl` la herramienta genera un CSV por hoja. La diferencia de la balanz
 | Proveedor en lista 69-B | Detente y pregunta. La herramienta excluye el gasto si es Definitivo o Presunto |
 | El RFC no es emisor ni receptor | XML de otro cliente: sácalo de la carpeta y vuelve a correr |
 | PPD con forma de pago distinta de 99 | Factura mal emitida: el contador decide si se pide sustitución |
-| PUE con forma de pago 99 | Factura: confirma con el banco que se pagó en el mes; la herramienta la toma como pagada. Nota de crédito: con forma 99 no reduce el IVA del mes |
+| PUE con forma de pago 99 | Factura: la herramienta la toma como pagada en el mes (criterio del despacho); reporta las que salgan en Conciliacion como "CFDI sin movimiento". Nota de crédito: con forma 99 no reduce el IVA del mes |
 | No deducible (efectivo, uso del CFDI) | Ya está excluido; repórtalo con proveedor e importe |
 | PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento. El saldo ya descuenta notas de crédito y anticipos aplicados (columna `notas_credito` de PPD_pendientes). Si una nota devolvió dinero de una factura pagada en parte, el saldo real es mayor: revísala con el banco |
 | REP mal emitido: fechas de pago distintas | Todo se registra en el mes del primer pago. Pide un REP por fecha y pregunta si se cierra sin él |
@@ -90,19 +91,22 @@ Sin `openpyxl` la herramienta genera un CSV por hoja. La diferencia de la balanz
 | Factura con anticipo (relación 07) sin la nota de crédito | Busca o pide la nota con forma 30. Hasta tenerla, el anticipo sigue abierto y el gasto queda completo |
 | Póliza descuadrada | Suele traer impuestos locales: revisión manual |
 | DIOT TXT: … | Corrige antes de cargar; el SAT rechaza el archivo completo |
+| Hubo ingresos exentos: … proporción | Reporta la proporción y pregunta si algún gasto es exclusivo de actos gravados o exentos, o si se vendió un activo fijo. La herramienta la aplica a todos los gastos |
+| Compra de activo … sin registrar en 'inversiones' | Pide fecha de inicio de uso, monto deducible y tasa. Hasta registrarla no se deduce en ISR |
+| El ISR usa la tarifa de … | No hay tarifa revisada para ese ejercicio: pide el Anexo 8 vigente y no entregues como "Listo" |
 | Movimiento sin CFDI | Pregunta qué es; se registra como póliza manual |
 | No hay saldos del mes anterior | ¿Es el primer mes? Pide `saldos_iniciales`. Si no, falta cerrar el mes previo |
 | Después del cierre de IVA queda saldo | Meses sin cierre de IVA o póliza manual equivocada: aclara antes de entregar |
 | Cambiaron los saldos: vuelve a correr… | Recalcula esos meses en orden, cada uno con su cartera. Pregunta antes si alguno ya se declaró |
 
-**Notas de crédito y anticipos.** Las reglas y un asiento de ejemplo están en `despacho-contable/README.md`, sección "Notas de crédito, anticipos a proveedores y REP". Hay dos casos que la herramienta no resuelve sola:
+**Notas de crédito y anticipos.** Las reglas y un asiento de ejemplo están en `despacho-contable/README.md`, sección "Notas de crédito, anticipos y REP". Hay dos casos que la herramienta no resuelve sola:
 
 - **La nota que aplica el anticipo es de un mes posterior a la factura final PUE.** Corre de nuevo, en orden, desde el mes de la factura. Ese mes mostrará un saldo en IVA acreditable que se cancela en el mes de la nota. El IVA calculado de la factura no cambia, pero sí su balanza; si ya se envió, pregunta por la complementaria. La DIOT del mes de la nota puede marcar errores por devoluciones mayores que las compras: no la cargues sin que el contador decida.
-- **Anticipos de clientes.** Se registran como venta normal, sin cuenta de anticipo ni alerta. Si una factura emitida dice "anticipo", pregunta cómo registrarla.
+- **Un anticipo de cliente facturado con otra clave o descripción.** Sólo se reconoce con clave 84111506 y la palabra "anticipo"; si no, queda como venta normal. Si una factura emitida parece anticipo y no está en `anticipo_clientes`, pregunta.
 
 **El CFDI manda en los cálculos, no en la realidad:** una factura PUE sin pagar o un gasto ajeno al negocio pasan sin alerta. Señala los importes inusuales.
 
-**Tarifa de ISR.** Con `pf_empresarial`, abre `despacho/datos/tarifa_isr_mensual.json` y revisa a qué año corresponde. Si no es la del ejercicio, el ISR no es utilizable: dilo junto al importe y pide el Anexo 8 vigente.
+**Tarifa de ISR.** Con `pf_empresarial`, la herramienta elige la tarifa del ejercicio (2023 a 2025, o desde 2026). Mientras `criterios-despacho.md` la marque como pendiente de cotejar con el DOF, dilo junto al importe.
 
 ## 4. Corregir
 
