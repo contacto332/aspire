@@ -149,6 +149,21 @@ FORMA_POR_DEFINIR = "99"
 TOLERANCIA_REP = Decimal("1.00")
 
 
+def _facturas_de_nota(c: CFDI, facturas: dict[str, CFDI]) -> list[CFDI]:
+    """Facturas del lote que disminuye una nota de crédito.
+
+    Si la nota con forma 30 se relacionó con la factura del anticipo, la que cuenta es la
+    factura final que a su vez se relaciona (07) con ese anticipo.
+    """
+    relacionadas = [facturas[u] for u in c.relacionados if u in facturas]
+    if c.forma_pago != FORMA_APLICACION_ANTICIPO:
+        return relacionadas
+    finales = [f for f in relacionadas if not f.es_anticipo]
+    for a in (f for f in relacionadas if f.es_anticipo):
+        finales += [f for f in facturas.values() if a.uuid in f.relacionados_tipo("07")]
+    return finales
+
+
 def _regla_notas_credito(clasificados: list[Clasificado]) -> list[Alerta]:
     """Decide si cada nota de crédito disminuye el IVA (y el ISR en flujo) del mes.
 
@@ -170,12 +185,7 @@ def _regla_notas_credito(clasificados: list[Clasificado]) -> list[Alerta]:
         if c.forma_pago == FORMA_POR_DEFINIR:
             k.afecta_flujo = False
         elif c.forma_pago == FORMA_APLICACION_ANTICIPO:
-            relacionadas = [facturas[u] for u in c.relacionados if u in facturas]
-            # Si la nota se relacionó con la factura del anticipo, lo que decide es la
-            # factura final que a su vez se relaciona (07) con ese anticipo.
-            finales = [f for f in relacionadas if not f.es_anticipo]
-            for a in (f for f in relacionadas if f.es_anticipo):
-                finales += [f for f in facturas.values() if a.uuid in f.relacionados_tipo("07")]
+            finales = _facturas_de_nota(c, facturas)
             if not finales:
                 k.afecta_flujo = False
                 alertas.append(Alerta("advertencia", c.uuid, k.contraparte_rfc,
@@ -302,8 +312,33 @@ def _propagar_deducibilidad_a_pagos(clasificados: list[Clasificado]) -> None:
             k.deducible = no_deducible < total
 
 
+def _notas_por_factura(clasificados: list[Clasificado], pagado: dict[str, Decimal]) -> dict[str, Decimal]:
+    """UUID de factura PPD -> importe de notas de crédito que la disminuyen, en su moneda.
+
+    El CFDI no dice cuánto toca a cada factura cuando una nota relaciona varias: se aplica en
+    el orden en que vienen, hasta agotar el saldo de cada una.
+    """
+    facturas = {k.cfdi.uuid: k.cfdi for k in clasificados if k.cfdi.tipo == "I"}
+    notas: dict[str, Decimal] = {}
+    for k in clasificados:
+        if k.categoria not in (NC_EMITIDA, NC_RECIBIDA):
+            continue
+        c = k.cfdi
+        resto = c.total
+        for f in _facturas_de_nota(c, facturas):
+            if f.metodo_pago != "PPD" or resto <= CERO:
+                continue
+            # Unidades de la moneda de la nota por cada unidad de la moneda de la factura.
+            cambio = Decimal(1) if f.moneda == c.moneda else f.factor_mxn / c.factor_mxn
+            saldo = f.total - pagado.get(f.uuid, CERO) - notas.get(f.uuid, CERO)
+            aplicado = min((resto / cambio).quantize(Decimal("0.01")), max(saldo, CERO))
+            notas[f.uuid] = notas.get(f.uuid, CERO) + aplicado
+            resto -= aplicado * cambio
+    return notas
+
+
 def saldos_ppd(clasificados: list[Clasificado]) -> list[dict]:
-    """Facturas PPD con saldo pendiente según los complementos de pago encontrados.
+    """Facturas PPD con saldo pendiente después de complementos de pago y notas de crédito.
 
     Sirve como auxiliar de clientes / proveedores (cuentas por cobrar y por pagar).
     """
@@ -313,12 +348,14 @@ def saldos_ppd(clasificados: list[Clasificado]) -> list[dict]:
             for p in k.cfdi.pagos:
                 for d in p.documentos:
                     pagado[d.uuid] = pagado.get(d.uuid, CERO) + d.imp_pagado
+    notas = _notas_por_factura(clasificados, pagado)
     filas = []
     for k in clasificados:
         c = k.cfdi
         if c.tipo == "I" and c.metodo_pago == "PPD":
             abonado = pagado.get(c.uuid, CERO)
-            saldo = c.total - abonado
+            acreditado = notas.get(c.uuid, CERO)
+            saldo = c.total - abonado - acreditado
             if saldo > Decimal("0.01"):
                 filas.append({
                     "tipo": "por_cobrar" if k.categoria == INGRESO else "por_pagar",
@@ -329,6 +366,7 @@ def saldos_ppd(clasificados: list[Clasificado]) -> list[dict]:
                     "moneda": c.moneda,
                     "total": c.total,
                     "pagado": abonado,
+                    "notas_credito": acreditado,
                     "saldo": saldo,
                 })
     return filas
