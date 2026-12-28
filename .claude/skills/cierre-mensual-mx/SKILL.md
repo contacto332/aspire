@@ -22,15 +22,15 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 | Dato | De dónde sale |
 |---|---|
 | `estado_cuenta` | CSV del banco de ese mes |
-| `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Acumulado del ejercicio **hasta el mes anterior**; en enero, `0` |
-| `pagos_provisionales_previos` | Pagos provisionales del ejercicio según las declaraciones presentadas; en enero, `0` |
+| `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Sólo en el primer mes que se procesa (acumulado **hasta el mes anterior**); después se arrastran del cierre anterior |
+| `pagos_provisionales_previos` | En el primer mes, lo presentado en el ejercicio. Después, sólo si lo presentado difiere de lo calculado: captura el total realmente pagado |
 | `inversiones` (pf_empresarial) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
 | `coeficiente_utilidad` (pm) | Última declaración anual que corresponda; lo da el contador |
 | `perdidas_pendientes` | Pérdidas por amortizar; las da el contador |
 | `saldos_iniciales`, `saldo_iva_a_favor` | Sólo en el primer mes que se procesa |
 | `polizas_manuales` | Pagos al SAT, comisiones, depreciación, ajustes: lo que no tiene CFDI |
 
-La herramienta arrastra el IVA a favor y los saldos contables; los acumulados de ISR los capturas tú en cada cartera. Con `pf_empresarial`, `deducciones_acumuladas_previas` incluye también nómina e inversiones de los meses anteriores.
+La herramienta arrastra el IVA a favor, los saldos contables y los acumulados de ISR (`acumulados_isr.json` de cada mes); en enero vuelven a 0. Cierra los meses en orden: si falta el mes anterior, el ISR toma 0 y el cierre lo avisa. Un valor capturado en la cartera manda sobre el arrastrado y el cierre avisa la diferencia: confirma con el contador cuál es el bueno. Con `pf_empresarial`, si capturas `deducciones_acumuladas_previas`, incluye nómina e inversiones de los meses anteriores.
 
 ## 2. Ejecutar
 
@@ -98,6 +98,9 @@ Si falta `openpyxl`, la herramienta genera un CSV por hoja. La diferencia de la 
 | No hay saldos del mes anterior | ¿Es el primer mes? Pide `saldos_iniciales`. Si no, falta cerrar el mes previo |
 | Después del cierre de IVA queda saldo | Meses sin cierre de IVA o póliza manual equivocada: aclara antes de entregar |
 | Cambiaron los saldos: vuelve a correr… | Recalcula esos meses en orden, cada uno con su cartera. Pregunta antes si alguno ya se declaró |
+| No hay cierre de … ni valor en la cartera para … | El ISR salió con acumulados en 0. Cierra antes el mes anterior o, si es el primer mes, captura los acumulados en la cartera |
+| …: se usó … de la cartera; el cierre de … deja … | Lo capturado difiere de lo arrastrado. Confirma con el contador cuál es el bueno (por ejemplo, el pago realmente presentado) |
+| Cambiaron los acumulados de ISR: vuelve a correr… | Igual que con los saldos: recalcula esos meses en orden y pregunta antes si alguno ya se declaró |
 
 **Notas de crédito y anticipos.** Las reglas y un asiento de ejemplo están en `despacho-contable/README.md`, sección "Notas de crédito, anticipos y REP". Hay dos casos que necesitan tu intervención:
 

@@ -61,6 +61,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
     "coeficiente_utilidad": "0.1250",
     "ingresos_acumulados_previos": "850000.00",
     "pagos_provisionales_previos": "31500.00",
+    "retenciones_isr_previas": "0.00",
     "cuentas_por_proveedor": {"XOJI740919U48": "gastos_generales"},
     "tipos_operacion_diot": {"XOJI740919U48": "03"}
   }]
@@ -70,6 +71,13 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 4. Ejecuta `python3 -m despacho lote cartera.json`.
 
 Valores de `regimen`: `pm`, `pf_empresarial` o `resico_pf`.
+
+**Acumulados de ISR.** El ejemplo arranca en noviembre, por eso trae los acumulados hasta octubre. Si cierras los meses en orden, captúralos sólo en el primer mes que procesas: cada cierre deja `acumulados_isr.json` (ingresos, deducciones, pagos provisionales y retenciones del ejercicio) y el mes siguiente parte de ahí. En enero empiezan en 0.
+
+- **Pagos provisionales:** se arrastra lo que la herramienta calculó pagar. Si se presentó otro importe, captura en la cartera del mes siguiente el total realmente pagado en el ejercicio; el valor capturado manda y el cierre avisa la diferencia.
+- **Mes faltante:** si no hay cierre del mes anterior ni valor en la cartera, el ISR toma 0 y el cierre lo avisa.
+- **Recálculo:** si vuelves a correr un mes y cambian sus acumulados, el aviso dice qué meses siguientes correr de nuevo.
+- El RESICO de personas físicas paga sobre los ingresos del mes y no acumula.
 
 Opciones de la DIOT por cliente:
 
@@ -110,7 +118,7 @@ Con `pf_empresarial`, las deducciones del mes suman gastos pagados, nómina e in
 
   `monto` es el importe deducible sin IVA y `tasa` el porcentaje anual; los define el contador. Opcionales: `fecha_baja` y `factor_actualizacion` (INPC). Si falta registrar un activo pagado en el mes, el cierre avisa. Esto sólo afecta el ISR: la depreciación contable y el traspaso a la cuenta de activo siguen siendo pólizas manuales.
 
-`deducciones_acumuladas_previas` debe incluir también la nómina y las inversiones de los meses anteriores.
+Las deducciones que se arrastran ya incluyen nómina e inversiones. Si capturas `deducciones_acumuladas_previas` a mano, inclúyelas también.
 
 ### Pólizas manuales y saldos iniciales
 
