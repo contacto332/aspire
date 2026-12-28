@@ -1,0 +1,123 @@
+---
+name: cierre-mensual-mx
+description: Usar cuando se pida el cierre contable o fiscal mensual o anual de un cliente en México, o revisar sus resultados. Incluye CFDI/XML del mes, IVA, ISR provisional, DIOT, balanza o contabilidad electrónica (Anexo 24), conciliación bancaria, alertas 69-B, PPD sin complemento, pólizas manuales y cambios al catálogo de cuentas con la herramienta despacho-contable.
+---
+
+# Cierre mensual (México)
+
+`despacho-contable` calcula; tú preparas los datos, revisas las alertas y entregas un papel de trabajo; el contador decide y presenta. Los importes salen siempre de la herramienta, nunca de cálculos propios.
+
+Lee también [criterios-despacho.md](criterios-despacho.md). Si un caso cae en un criterio marcado **POR CONFIRMAR**, pregunta al contador: no lo resuelvas con una práctica general.
+
+## 1. Preparar
+
+Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), estado de cuenta en CSV y lista 69-B del SAT.
+
+**Datos fuera del repositorio.** XML, bancos, carteras y `salida` de clientes reales van en una carpeta que no esté en git. Nunca los agregues a un commit.
+
+**Un archivo de cartera por mes** (`cartera-2026-11.json`, `cartera-2026-12.json`), todos con la misma `salida`. Varios datos sólo valen para un mes; con un único archivo, recalcular un mes anterior daría otro ISR. Parte del ejemplo en `despacho-contable/ejemplos/cartera.json` y actualiza por cliente:
+
+| Dato | De dónde sale |
+|---|---|
+| `estado_cuenta` | CSV del banco de ese mes |
+| `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Acumulado del ejercicio **hasta el mes anterior**; en enero, `0` |
+| `pagos_provisionales_previos` | Pagos provisionales del ejercicio según las declaraciones presentadas; en enero, `0` |
+| `coeficiente_utilidad` (pm) | Última declaración anual que corresponda; lo da el contador |
+| `perdidas_pendientes` | Pérdidas por amortizar; las da el contador |
+| `saldos_iniciales`, `saldo_iva_a_favor` | Sólo en el primer mes que se procesa |
+| `polizas_manuales` | Pagos al SAT, comisiones, depreciación, ajustes: lo que no tiene CFDI |
+
+La herramienta **no** arrastra los acumulados de ISR. El IVA a favor y los saldos contables sí.
+
+## 2. Ejecutar
+
+Desde `despacho-contable/`:
+
+```bash
+python3 -m despacho lote /ruta/clientes/cartera-2026-11.json
+```
+
+Usa `lote` aunque sea un solo cliente. El comando `cierre` no recibe cuentas por proveedor ni acumulados de ISR, y escribe en la misma carpeta: sobrescribiría un cierre bueno.
+
+`lote` termina sin código de error aunque un cliente falle: busca la clave `"error"` en cada resultado.
+
+**CFDI cancelados.** `lote` no consulta al SAT. Para detectarlos, usa `cierre` con otra salida y busca "CFDI cancelado" en la hoja Alertas:
+
+```bash
+python3 -m despacho cierre --rfc RFC --xml CARPETA --anio 2026 --mes 11 --validar-sat --salida /tmp/validacion-sat
+```
+
+Si dice "No se pudo validar", ese CFDI queda sin verificar: repórtalo. Mueve los XML cancelados fuera de `carpeta_xml`, sin borrarlos, y vuelve a correr `lote`.
+
+## 3. Revisar
+
+Lee el detalle, no sólo el resumen:
+
+```bash
+python3 - "/ruta/clientes/salida/RFC/2026-11/papeles_RFC_202611.xlsx" <<'PY'
+import sys, openpyxl
+wb = openpyxl.load_workbook(sys.argv[1], read_only=True)
+for hoja in ("Resumen", "Alertas", "PPD_pendientes", "IVA", "ISR", "Conciliacion"):
+    if hoja in wb.sheetnames:
+        print("##", hoja)
+        for fila in wb[hoja].iter_rows(values_only=True):
+            if fila[0] != "conciliado":
+                print(*fila, sep=" | ")
+f = list(wb["Balanza"].iter_rows(min_row=2, values_only=True))
+if len(f[0]) == 9:  # clave, cuenta, nombre, agrupador, naturaleza, inicial, debe, haber, final
+    print("Balanza, deudoras menos acreedoras:", round(sum(x[8] if x[4] == "D" else -x[8] for x in f), 2))
+PY
+```
+
+Sin `openpyxl` la herramienta genera un CSV por hoja. La diferencia de la balanza debe ser 0; si no, revisa pólizas descuadradas o saldos iniciales incompletos.
+
+**Las alertas y los PPD pendientes abarcan todos los XML de la carpeta, no sólo el mes.** Busca el UUID en la hoja CFDI, que sólo trae los del mes, y reporta aparte lo que viene de meses anteriores.
+
+| Alerta o aviso | Qué hacer |
+|---|---|
+| Proveedor en lista 69-B | Detente y pregunta. La herramienta excluye el gasto si es Definitivo o Presunto |
+| El RFC no es emisor ni receptor | XML de otro cliente: sácalo de la carpeta y vuelve a correr |
+| PPD con forma de pago distinta de 99 | Factura mal emitida: el contador decide si se pide sustitución |
+| PUE con forma de pago 99 | Confirma con el banco que se pagó en el mes; la herramienta la toma como pagada |
+| No deducible (efectivo, uso del CFDI) | Ya está excluido; repórtalo con proveedor e importe |
+| PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento |
+| Póliza descuadrada | Suele traer impuestos locales: revisión manual |
+| DIOT TXT: … | Corrige antes de cargar; el SAT rechaza el archivo completo |
+| Movimiento sin CFDI | Pregunta qué es; se registra como póliza manual |
+| No hay saldos del mes anterior | ¿Es el primer mes? Pide `saldos_iniciales`. Si no, falta cerrar el mes previo |
+| Después del cierre de IVA queda saldo | Meses sin cierre de IVA o póliza manual equivocada: aclara antes de entregar |
+| Cambiaron los saldos: vuelve a correr… | Recalcula esos meses en orden, cada uno con su cartera. Pregunta antes si alguno ya se declaró |
+
+**El CFDI manda en los cálculos, no en la realidad:** una factura PUE sin pagar o un gasto ajeno al negocio pasan sin alerta. Señala los importes inusuales.
+
+**Tarifa de ISR.** Con `pf_empresarial`, abre `despacho/datos/tarifa_isr_mensual.json` y revisa a qué año corresponde. Si no es la del ejercicio, el ISR no es utilizable: dilo junto al importe y pide el Anexo 8 vigente.
+
+## 4. Corregir
+
+Cambia los datos de entrada y vuelve a correr; no edites los archivos de `salida`. El código tampoco se ajusta para que cuadre un cliente.
+
+- **Cuentas:** usa `_cambios` con `desde` y `reemplazada_por`. No borres ni renombres claves con saldo. Formato en `despacho-contable/README.md`, sección Personalización.
+- **Pólizas manuales:** muestra al contador cuenta, cargo, abono y motivo **antes** de agregarlas.
+- **Proveedor sin cuenta:** cae en `gastos_generales`. Propón la cuenta y agrégala a `cuentas_por_proveedor` cuando se apruebe. `sugerir-cuentas` envía datos de facturas a Claude: pide permiso para usarlo.
+
+## 5. Entregar
+
+El reporte lleva, en este orden:
+
+1. **Estado:** "Listo para revisión del contador" o "Detenido: falta …".
+2. **Importes:** IVA a cargo o a favor, IVA retenido, ISR provisional y proveedores en DIOT.
+3. **Por decidir:** cada caso con RFC, UUID, importe, efecto en impuestos y la pregunta concreta.
+4. **Supuestos:** acumulados usados y su origen, año de la tarifa, si se validó contra el SAT y qué falta.
+5. **Archivos:** rutas del Excel, balanza, catálogo y DIOT.
+
+Sólo es "Listo" si no hay errores sin explicar, la balanza cuadra y no queda ninguna pregunta que cambie un impuesto. No presentes declaraciones ni envíes archivos al SAT.
+
+## Cierre anual
+
+Con los doce meses cerrados y los ajustes en `polizas_manuales` (`"ajuste_anual": true`):
+
+```bash
+python3 -m despacho lote /ruta/clientes/cartera-2026-12.json --mes 13
+```
+
+Después vuelve a correr enero si ya estaba cerrado. El ISR anual y la PTU no se calculan: los da el contador.

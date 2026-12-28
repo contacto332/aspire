@@ -127,6 +127,10 @@ python3 -m despacho isr-pm 850900 0.125 --pagos-previos 31500
 python3 -m despacho isr-pf 120000 45000 3 --pagos-previos 2500
 ```
 
+## Uso con Claude Code
+
+La skill [`cierre-mensual-mx`](../.claude/skills/cierre-mensual-mx/SKILL.md) guía a Claude en el cierre: qué pedir, cómo ejecutar, cómo leer las alertas y cuándo preguntar al contador. Los criterios del despacho se llenan en [`criterios-despacho.md`](../.claude/skills/cierre-mensual-mx/criterios-despacho.md).
+
 ## Personalización
 
 - **Catálogo de cuentas:** pasa un JSON en `catalogo` con `clave: [num_cta, descripcion, codigo_agrupador, naturaleza]` para sobrescribir o agregar cuentas a `CATALOGO_BASE` (`despacho/polizas.py`). Se valida antes de escribir cualquier archivo.
