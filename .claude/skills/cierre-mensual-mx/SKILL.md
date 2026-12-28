@@ -1,6 +1,6 @@
 ---
 name: cierre-mensual-mx
-description: Usar cuando se pida el cierre contable o fiscal mensual o anual de un cliente en México, o revisar sus resultados. Incluye CFDI/XML del mes, IVA, ISR provisional, DIOT, balanza o contabilidad electrónica (Anexo 24), conciliación bancaria, alertas 69-B, PPD sin complemento, pólizas manuales y cambios al catálogo de cuentas con la herramienta despacho-contable.
+description: Usar cuando se pida el cierre contable o fiscal mensual o anual de un cliente en México, o revisar sus resultados. Incluye CFDI/XML del mes, IVA, ISR provisional, DIOT, balanza o contabilidad electrónica (Anexo 24), conciliación bancaria, alertas 69-B, PPD sin complemento, anticipos, notas de crédito, REP, pólizas manuales y cambios al catálogo de cuentas con la herramienta despacho-contable.
 ---
 
 # Cierre mensual (México)
@@ -12,6 +12,8 @@ Lee también [criterios-despacho.md](criterios-despacho.md). Si un caso cae en u
 ## 1. Preparar
 
 Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), estado de cuenta en CSV y lista 69-B del SAT.
+
+**Conserva en la carpeta los XML de meses anteriores.** La herramienta los necesita para ligar complementos, anticipos y notas de crédito con su factura.
 
 **Datos fuera del repositorio.** XML, bancos, carteras y `salida` de clientes reales van en una carpeta que no esté en git. Nunca los agregues a un commit.
 
@@ -78,15 +80,25 @@ Sin `openpyxl` la herramienta genera un CSV por hoja. La diferencia de la balanz
 | Proveedor en lista 69-B | Detente y pregunta. La herramienta excluye el gasto si es Definitivo o Presunto |
 | El RFC no es emisor ni receptor | XML de otro cliente: sácalo de la carpeta y vuelve a correr |
 | PPD con forma de pago distinta de 99 | Factura mal emitida: el contador decide si se pide sustitución |
-| PUE con forma de pago 99 | Confirma con el banco que se pagó en el mes; la herramienta la toma como pagada |
+| PUE con forma de pago 99 | Factura: confirma con el banco que se pagó en el mes; la herramienta la toma como pagada. Nota de crédito: con forma 99 no reduce el IVA del mes |
 | No deducible (efectivo, uso del CFDI) | Ya está excluido; repórtalo con proveedor e importe |
-| PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento |
+| PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento. El saldo de la alerta no descuenta notas de crédito ni anticipos: para el saldo real usa la cuenta de proveedores o clientes |
+| REP mal emitido: fechas de pago distintas | Todo se registra en el mes del primer pago. Pide un REP por fecha y pregunta si se cierra sin él |
+| REP con IVA … debería ser … | La herramienta usa el IVA que trae el REP, aunque esté mal. Pide la corrección y reporta la diferencia |
+| REP: base + impuestos no cuadra | Busca documentos no objeto de impuesto, retenciones o moneda extranjera; si no lo explican, pide la corrección |
+| Aplicación de anticipo: la factura relacionada no está en el lote | Agrega el XML de la factura, aunque sea de otro mes, y vuelve a correr. Sin ella no se resta IVA, pero la póliza sí reduce gasto y proveedores: no entregues así |
+| Factura con anticipo (relación 07) sin la nota de crédito | Busca o pide la nota con forma 30. Hasta tenerla, el anticipo sigue abierto y el gasto queda completo |
 | Póliza descuadrada | Suele traer impuestos locales: revisión manual |
 | DIOT TXT: … | Corrige antes de cargar; el SAT rechaza el archivo completo |
 | Movimiento sin CFDI | Pregunta qué es; se registra como póliza manual |
 | No hay saldos del mes anterior | ¿Es el primer mes? Pide `saldos_iniciales`. Si no, falta cerrar el mes previo |
 | Después del cierre de IVA queda saldo | Meses sin cierre de IVA o póliza manual equivocada: aclara antes de entregar |
 | Cambiaron los saldos: vuelve a correr… | Recalcula esos meses en orden, cada uno con su cartera. Pregunta antes si alguno ya se declaró |
+
+**Notas de crédito y anticipos.** Las reglas y un asiento de ejemplo están en `despacho-contable/README.md`, sección "Notas de crédito, anticipos a proveedores y REP". Hay dos casos que la herramienta no resuelve sola:
+
+- **La nota que aplica el anticipo es de un mes posterior a la factura final PUE.** Corre de nuevo, en orden, desde el mes de la factura. Ese mes mostrará un saldo en IVA acreditable que se cancela en el mes de la nota. El IVA calculado de la factura no cambia, pero sí su balanza; si ya se envió, pregunta por la complementaria. La DIOT del mes de la nota puede marcar errores por devoluciones mayores que las compras: no la cargues sin que el contador decida.
+- **Anticipos de clientes.** Se registran como venta normal, sin cuenta de anticipo ni alerta. Si una factura emitida dice "anticipo", pregunta cómo registrarla.
 
 **El CFDI manda en los cálculos, no en la realidad:** una factura PUE sin pagar o un gasto ajeno al negocio pasan sin alerta. Señala los importes inusuales.
 
