@@ -15,7 +15,7 @@ La segunda columna describe lo que hace hoy la herramienta; no es una recomendac
 | Nota de crédito con forma 30 (aplica anticipo) | Reduce el IVA si la factura final es PUE; si es PPD, no | Acordado con el despacho: igual que la herramienta | PR 5; falta anotar quién y cuándo |
 | Anticipo a proveedor | Cuenta 120-01 hasta la factura final (opción A) | Acordado con el despacho: igual que la herramienta | PR 5; falta anotar quién y cuándo |
 | Anticipo de cliente | Cuenta 206-01 hasta la factura final, igual que con proveedores | Registrarlo como anticipo según corresponda | Respuesta del despacho, 2026-12-28; falta el nombre |
-| REP con fechas de pago distintas | Todo en el mes del primer pago | POR CONFIRMAR | |
+| REP con fechas de pago distintas | Todo en el mes del primer pago, con alerta de REP mal emitido | Un REP lleva una sola fecha de pago y se registra en el mes de esa fecha, con los impuestos que trae. Si trae fechas distintas está mal emitido: se pide la corrección al emisor | Respuesta del despacho, 2026-12-24; falta el nombre |
 | CFDI cancelado en un mes posterior | Al quitarlo, cambia el mes original | POR CONFIRMAR | |
 | Comisiones bancarias sin CFDI | No las registra | POR CONFIRMAR | |
 | Proveedor nuevo sin cuenta | Gastos generales | POR CONFIRMAR | |
