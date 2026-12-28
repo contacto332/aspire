@@ -23,6 +23,7 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 |---|---|
 | `estado_cuenta` | CSV del banco de ese mes |
 | `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Sólo en el primer mes que se procesa (acumulado **hasta el mes anterior**); después se arrastran del cierre anterior |
+| `ptu_pagada_previa` | Sólo en el primer mes que se procesa, si ya se pagó PTU en el ejercicio sin recibos de nómina en la carpeta; después sale de las nóminas con percepción 003 |
 | `pagos_provisionales_previos` | En el primer mes, lo presentado en el ejercicio. Después, sólo si lo presentado difiere de lo calculado: captura el total realmente pagado |
 | `inversiones` (pf_empresarial) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
 | `coeficiente_utilidad` (pm) | Última declaración anual que corresponda; lo da el contador |

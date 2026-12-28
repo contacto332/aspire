@@ -26,7 +26,8 @@ class AcumuladosISRTests(Base):
         # 510,000 x 0.125 x 30% = 19,125 causado - 10,000 pagado antes.
         self.assertEqual(octubre["isr_a_pagar"], D("9125.00"))
         self.assertEqual(self.acumulados(10), {"ingresos": D("510000.00"), "deducciones": D("0"),
-                                               "pagos_provisionales": D("19125.00"), "retenciones_isr": D("0.00")})
+                                               "pagos_provisionales": D("19125.00"), "retenciones_isr": D("0.00"),
+                                               "ptu_pagada": D("0.00")})
         noviembre = self.cerrar(11)
         # 510,900 x 0.125 x 30% = 19,158.75 - 19,125 arrastrado de octubre.
         self.assertEqual(noviembre["isr_a_pagar"], D("33.75"))

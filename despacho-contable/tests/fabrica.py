@@ -97,7 +97,8 @@ def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: 
 
 def nomina(*, semilla: str, fecha: str, emisor: str, empleado_rfc: str, percepciones: str,
            isr: str, otras_deducciones: str, exento: str = "0",
-           fecha_pago: str | None = None) -> tuple[str, bytes]:
+           fecha_pago: str | None = None, ptu: str = "0", ptu_exento: str = "0") -> tuple[str, bytes]:
+    """``ptu``: parte de ``percepciones`` que es PTU (percepción 003); ``ptu_exento``, su parte exenta."""
     u = _u(semilla)
     p, i, o = Decimal(percepciones), Decimal(isr), Decimal(otras_deducciones)
     ded = i + o
@@ -114,7 +115,11 @@ def nomina(*, semilla: str, fecha: str, emisor: str, empleado_rfc: str, percepci
            f'<cfdi:Complemento><nomina12:Nomina Version="1.2" TipoNomina="O" FechaPago="{fecha_pago or fecha[:10]}" '
            f'TotalPercepciones="{p:.2f}" TotalDeducciones="{ded:.2f}">'
            f'<nomina12:Receptor Curp="XEXX010101HNEXXXA4" NumEmpleado="1"/>'
-           f'<nomina12:Percepciones TotalGravado="{p - Decimal(exento):.2f}" TotalExento="{Decimal(exento):.2f}"/>'
+           f'<nomina12:Percepciones TotalGravado="{p - Decimal(exento):.2f}" TotalExento="{Decimal(exento):.2f}">'
+           + (f'<nomina12:Percepcion TipoPercepcion="003" Clave="003" Concepto="PTU" '
+              f'ImporteGravado="{Decimal(ptu) - Decimal(ptu_exento):.2f}" ImporteExento="{Decimal(ptu_exento):.2f}"/>'
+              if Decimal(ptu) else '')
+           + '</nomina12:Percepciones>'
            f'<nomina12:Deducciones TotalOtrasDeducciones="{o:.2f}" TotalImpuestosRetenidos="{i:.2f}"/>'
            f'</nomina12:Nomina><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')
