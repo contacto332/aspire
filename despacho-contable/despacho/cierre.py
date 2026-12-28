@@ -20,6 +20,7 @@ from .cierres import (
     MES_AJUSTES, agregar_manuales, cerrar_iva, cerrar_resultados, preparar_saldos, traspasar_retiradas,
 )
 from .clasificador import INGRESO, NC_EMITIDA, clasificar, filtrar_periodo, saldos_ppd
+from .coi import escribir_importable, generar_terceros
 from .conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from .contabilidad_electronica import generar_balanza_xml, generar_catalogo_xml
 from .inversiones import deduccion_inversiones, facturas_sin_registrar
@@ -296,6 +297,11 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     generar_balanza_xml(cfg.rfc, anio, mes, filas_balanza, salida / f"{cfg.rfc}{anio}{mes:02d}BN.xml",
                         catalogo=catalogo)
 
+    terceros_coi = generar_terceros(clasificados, (anio, mes), (anio, mes),
+                                    {r: vigente.resolver(c) for r, c in por_proveedor.items()}, catalogo,
+                                    cfg.tipos_operacion_diot, vigente.resolver("gastos_generales"))
+    escribir_importable(terceros_coi, salida / f"COI_terceros_{cfg.rfc}_{anio}{mes:02d}.xlsx")
+
     txt_diot, problemas_diot = generar_txt_diot(diot, cfg.diot_efectos_fiscales, cfg.regiones_frontera_diot)
     escribir_txt_diot(txt_diot, salida / f"DIOT_{cfg.rfc}_{anio}{mes:02d}.txt")
 
@@ -323,7 +329,7 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
         "alertas_advertencia": sum(a.nivel == "advertencia" for a in alertas) + len(avisos),
         "iva_a_cargo": iva.iva_a_cargo, "iva_saldo_a_favor": iva.iva_saldo_a_favor,
         "iva_retenido_por_enterar": iva.iva_retenido_a_terceros_por_enterar,
-        "isr_a_pagar": isr["isr_a_pagar"], "proveedores_diot": len(diot),
+        "isr_a_pagar": isr["isr_a_pagar"], "proveedores_diot": len(diot), "terceros_coi": len(terceros_coi),
         "polizas": len(polizas), "polizas_descuadradas": len(descuadres),
         "movimientos_sin_cfdi": len(conc["movimientos_sin_cfdi"]) if conc else "",
         "avisos": avisos,

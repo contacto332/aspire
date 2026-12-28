@@ -124,7 +124,7 @@ El reporte lleva, en este orden:
 2. **Importes:** IVA a cargo o a favor, IVA retenido, ISR provisional y proveedores en DIOT.
 3. **Por decidir:** cada caso con RFC, UUID, importe, efecto en impuestos y la pregunta concreta.
 4. **Supuestos:** acumulados usados y su origen, año de la tarifa, si se validó contra el SAT y qué falta.
-5. **Archivos:** rutas del Excel, balanza, catálogo y DIOT.
+5. **Archivos:** rutas del Excel, balanza, catálogo, DIOT e importable de terceros de COI. Señala los proveedores que el importable marca con "Sin cuenta asignada".
 
 Es "Listo" cuando todos los errores están explicados, la balanza cuadra y las preguntas pendientes dejan igual los impuestos. Entrega los archivos al contador: él presenta las declaraciones ante el SAT.
 

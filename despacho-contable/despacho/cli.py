@@ -93,6 +93,18 @@ def main(argv: list[str] | None = None) -> int:
                    help="Agrega al JSON de --cuentas las sugerencias de confianza alta")
     p.add_argument("--salida", default="salida")
 
+    p = sub.add_parser("coi-terceros",
+                       help="Importable del catálogo de terceros de Aspel COI (de un mes o del ejercicio)")
+    p.add_argument("--rfc", required=True)
+    p.add_argument("--xml", required=True, help="Carpeta con los XML del cliente")
+    p.add_argument("--anio", type=int, required=True)
+    p.add_argument("--mes", type=int, help="Un mes; sin él, enero a diciembre (o hasta --hasta-mes)")
+    p.add_argument("--hasta-mes", type=int, default=12, help="Último mes cuando no se da --mes (por defecto 12)")
+    p.add_argument("--cuentas", help="JSON {RFC: clave_de_cuenta}, el mismo de cuentas_por_proveedor")
+    p.add_argument("--operaciones", help="JSON {RFC: 85|03|06}, el mismo de tipos_operacion_diot")
+    p.add_argument("--catalogo", help="JSON del catálogo de cuentas del cliente")
+    p.add_argument("--salida", default="salida")
+
     a = ap.parse_args(argv)
     try:
         return _ejecutar(a)
@@ -137,6 +149,36 @@ def _ejecutar(a: argparse.Namespace) -> int:
                                                          a.mes, D(a.pagos_previos), D(a.retenciones), anio=a.anio))
     elif a.cmd == "sugerir-cuentas":
         return _sugerir_cuentas(a)
+    elif a.cmd == "coi-terceros":
+        return _coi_terceros(a)
+    return 0
+
+
+def _coi_terceros(a: argparse.Namespace) -> int:
+    from .catalogo import catalogo_vigente, periodo
+    from .cfdi import leer_carpeta
+    from .clasificador import clasificar
+    from .coi import escribir_importable, generar_terceros
+
+    rfc = a.rfc.upper()
+    desde, hasta = ((a.anio, a.mes), (a.anio, a.mes)) if a.mes else ((a.anio, 1), (a.anio, a.hasta_mes))
+    if not (1 <= desde[1] <= hasta[1] <= 12):
+        print("El mes debe estar entre 1 y 12", file=sys.stderr)
+        return 2
+
+    def leer(ruta: str | None) -> dict[str, str]:
+        return json.loads(Path(ruta).read_text(encoding="utf-8")) if ruta else {}
+
+    # Catálogo del último mes del rango: es con el que se importa a COI.
+    vigente = catalogo_vigente(a.catalogo, periodo(*hasta))
+    cuentas = {r: vigente.resolver(c) for r, c in leer(a.cuentas).items()}
+    clasificados, _alertas = clasificar(leer_carpeta(a.xml)[0], rfc)
+    terceros = generar_terceros(clasificados, desde, hasta, cuentas, vigente.cuentas, leer(a.operaciones),
+                                vigente.resolver("gastos_generales"))
+    sufijo = f"{a.anio}{a.mes:02d}" if a.mes else (f"{a.anio}" if hasta[1] == 12 else f"{a.anio}01-{hasta[1]:02d}")
+    destino = escribir_importable(terceros, Path(a.salida) / rfc / f"COI_terceros_{rfc}_{sufijo}.xlsx")
+    _imprimir({"terceros": len(terceros), "sin_cuenta_asignada": sum(t.sin_asignar for t in terceros),
+               "archivo": str(destino)})
     return 0
 
 
