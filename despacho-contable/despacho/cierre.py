@@ -20,6 +20,7 @@ from .cierres import (
     MES_AJUSTES, agregar_manuales, cerrar_iva, cerrar_resultados, preparar_saldos, traspasar_retiradas,
 )
 from .clasificador import INGRESO, NC_EMITIDA, clasificar, filtrar_periodo, saldos_ppd
+from .coi import escribir_importable, generar_terceros
 from .conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from .contabilidad_electronica import generar_balanza_xml, generar_catalogo_xml
 from .inversiones import deduccion_inversiones, facturas_sin_registrar
@@ -49,13 +50,15 @@ class ConfigCliente:
     saldos_iniciales: str | None = None
     # Sólo para el primer mes: después se toma del saldo de la cuenta "iva_a_favor".
     saldo_iva_a_favor: str = "0"
-    # Datos acumulados de meses anteriores para ISR provisional:
     coeficiente_utilidad: str = "0"
-    ingresos_acumulados_previos: str = "0"
-    deducciones_acumuladas_previas: str = "0"
-    pagos_provisionales_previos: str = "0"
-    retenciones_isr_previas: str = "0"
     perdidas_pendientes: str = "0"
+    # Acumulados del ejercicio hasta el mes anterior para el ISR provisional. Sin valor (None), se
+    # toman de acumulados_isr.json del mes anterior; en enero son 0. Un valor aquí manda sobre el
+    # arrastrado: sirve para el primer mes que se procesa o para capturar lo que de verdad se pagó.
+    ingresos_acumulados_previos: str | None = None
+    deducciones_acumuladas_previas: str | None = None
+    pagos_provisionales_previos: str | None = None
+    retenciones_isr_previas: str | None = None
     # Sólo pf_empresarial. Activos que se deducen por porcentajes anuales (ver inversiones.py) y parte
     # deducible de la nómina exenta: "0.47", o "0.53" si no disminuyeron las prestaciones.
     inversiones: list[dict] = field(default_factory=list)
@@ -181,7 +184,64 @@ def _calcular_anual(cfg: ConfigCliente, anio: int, diciembre: _Apertura) -> _Anu
     return _Anual(cuentas, polizas, ajustada, balanza(polizas, cuentas, saldos), utilidad)
 
 
-def _isr(cfg: ConfigCliente, clasificados, anio, mes) -> dict:
+# Campo de la cartera -> clave en acumulados_isr.json (acumulado del ejercicio al cierre del mes).
+_ACUMULADOS = {
+    "ingresos_acumulados_previos": "ingresos",
+    "deducciones_acumuladas_previas": "deducciones",
+    "pagos_provisionales_previos": "pagos_provisionales",
+    "retenciones_isr_previas": "retenciones_isr",
+}
+# El RESICO PF paga cada mes sobre los ingresos del mes: no acumula.
+_REGIMENES_ACUMULATIVOS = {"pm", "pf_empresarial"}
+
+
+def _acumulados_previos(cfg: ConfigCliente, carpeta_cliente: Path, anio: int, mes: int
+                        ) -> tuple[dict[str, Decimal], list[str]]:
+    """Acumulados del ejercicio hasta el mes anterior: de la cartera o del mes anterior ya cerrado.
+
+    acumulados_isr.json se guarda en la carpeta de cada mes, por ejemplo::
+
+        {"ingresos": "1250000.00", "deducciones": "0", "pagos_provisionales": "46875.00",
+         "retenciones_isr": "0"}
+    """
+    previos = dict.fromkeys(_ACUMULADOS.values(), CERO)
+    if cfg.regimen not in _REGIMENES_ACUMULATIVOS:
+        return previos, []
+    ruta = carpeta_cliente / periodo(anio, mes - 1) / "acumulados_isr.json"
+    anterior = ({k: Decimal(v) for k, v in json.loads(ruta.read_text(encoding="utf-8")).items()}
+                if mes > 1 and ruta.exists() else None)
+    # Las deducciones sólo entran al pago provisional de personas físicas.
+    campos = [c for c in _ACUMULADOS if cfg.regimen == "pf_empresarial" or c != "deducciones_acumuladas_previas"]
+    avisos, faltan = [], []
+    for campo in campos:
+        clave, capturado = _ACUMULADOS[campo], getattr(cfg, campo)
+        if capturado is not None:
+            previos[clave] = Decimal(capturado)
+            if anterior is not None and anterior.get(clave, CERO) != previos[clave]:
+                avisos.append(f"{campo}: se usó {previos[clave]} de la cartera; el cierre de {periodo(anio, mes - 1)} "
+                              f"deja {anterior.get(clave, CERO)}")
+        elif anterior is not None:
+            previos[clave] = anterior.get(clave, CERO)
+        elif mes > 1:
+            faltan.append(campo)
+    if faltan:
+        avisos.append(f"No hay cierre de {periodo(anio, mes - 1)} ni valor en la cartera para {', '.join(faltan)}: "
+                      "el ISR los toma como 0. Cierra los meses en orden o captúralos en la cartera")
+    return previos, avisos
+
+
+def _acumulados_al_cierre(isr: dict, previos: dict[str, Decimal]) -> dict[str, Decimal]:
+    """Acumulados del ejercicio incluyendo este mes: los previos del mes siguiente."""
+    return {
+        "ingresos": isr["ingresos_acumulados"],
+        "deducciones": isr.get("deducciones_acumuladas", previos["deducciones"]),
+        # Lo que se calculó pagar en el mes; si se presentó otro importe, se captura en la cartera siguiente.
+        "pagos_provisionales": previos["pagos_provisionales"] + isr["isr_a_pagar"],
+        "retenciones_isr": isr.get("retenciones_acumuladas", isr.get("retenciones", CERO)),
+    }
+
+
+def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal]) -> dict:
     D = Decimal
     if cfg.regimen == "resico_pf":
         return impuestos.isr_resico_pf(impuestos.ingresos_cobrados(clasificados, anio, mes),
@@ -195,20 +255,20 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes) -> dict:
             "inversiones_del_mes": deduccion_inversiones(cfg.inversiones, anio, mes),
         }
         return impuestos.isr_pf_actividad_empresarial(
-            D(cfg.ingresos_acumulados_previos) + impuestos.ingresos_cobrados(clasificados, anio, mes),
-            D(cfg.deducciones_acumuladas_previas) + sum(del_mes.values(), CERO),
+            previos["ingresos"] + impuestos.ingresos_cobrados(clasificados, anio, mes),
+            previos["deducciones"] + sum(del_mes.values(), CERO),
             mes,
-            D(cfg.pagos_provisionales_previos),
-            D(cfg.retenciones_isr_previas) + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
+            previos["pagos_provisionales"],
+            previos["retenciones_isr"] + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
             D(cfg.perdidas_pendientes),
             anio=anio,
         ) | del_mes
     return impuestos.isr_pm_provisional(
-        D(cfg.ingresos_acumulados_previos) + ingresos_facturados(clasificados, anio, mes),
+        previos["ingresos"] + ingresos_facturados(clasificados, anio, mes),
         D(cfg.coeficiente_utilidad),
-        D(cfg.pagos_provisionales_previos),
+        previos["pagos_provisionales"],
         D(cfg.perdidas_pendientes),
-        D(cfg.retenciones_isr_previas) + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
+        previos["retenciones_isr"] + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
     )
 
 
@@ -261,7 +321,9 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     del_mes = filtrar_periodo(clasificados, anio, mes)
 
     iva = impuestos.calcular_iva(clasificados, anio, mes, max(a_favor, CERO))
-    isr = _isr(cfg, clasificados, anio, mes)
+    previos_isr, avisos_isr = _acumulados_previos(cfg, carpeta_cliente, anio, mes)
+    avisos += avisos_isr
+    isr = _isr(cfg, clasificados, anio, mes, previos_isr)
     if iva.proporcion_acreditamiento is not None:
         avisos.append(f"Hubo ingresos exentos: el IVA acreditable se multiplicó por la proporción "
                       f"{iva.proporcion_acreditamiento}. Se aplicó a todos los gastos; revisa si alguno es exclusivo de "
@@ -288,13 +350,31 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
                 and abs(f["saldo_final"]) > 1):
             avisos.append(f"Después del cierre de IVA, {f['num_cta']} {f['descripcion']} queda con saldo "
                           f"{f['saldo_final']}: revisa meses anteriores sin cierre de IVA o pólizas manuales")
-    avisos += _aviso_posteriores(_periodos_posteriores(carpeta_cliente, periodo(anio, mes), filas_balanza))
+    posteriores = _periodos_posteriores(carpeta_cliente, periodo(anio, mes), filas_balanza)
+    avisos += _aviso_posteriores(posteriores)
+    acumulados = (_acumulados_al_cierre(isr, previos_isr) if cfg.regimen in _REGIMENES_ACUMULATIVOS else None)
+    ruta_acumulados = salida / "acumulados_isr.json"
+    if acumulados and not posteriores and ruta_acumulados.exists():
+        anteriores = {k: Decimal(v) for k, v in json.loads(ruta_acumulados.read_text(encoding="utf-8")).items()}
+        # Enero vuelve a empezar en 0: sólo importan los meses siguientes del mismo ejercicio.
+        siguientes = sorted(r.parent.name for r in carpeta_cliente.glob(f"{anio}-*/acumulados_isr.json")
+                            if r.parent.name > periodo(anio, mes))
+        if anteriores != acumulados and siguientes:
+            avisos.append(f"Cambiaron los acumulados de ISR: vuelve a correr, en orden, {', '.join(siguientes)}")
 
     salida.mkdir(parents=True, exist_ok=True)
     _guardar_saldos(salida, filas_balanza)
+    if acumulados:
+        ruta_acumulados.write_text(json.dumps({k: str(v) for k, v in acumulados.items()}, indent=2),
+                                   encoding="utf-8")
     generar_catalogo_xml(cfg.rfc, anio, mes, catalogo, salida / f"{cfg.rfc}{anio}{mes:02d}CT.xml")
     generar_balanza_xml(cfg.rfc, anio, mes, filas_balanza, salida / f"{cfg.rfc}{anio}{mes:02d}BN.xml",
                         catalogo=catalogo)
+
+    terceros_coi = generar_terceros(clasificados, (anio, mes), (anio, mes),
+                                    {r: vigente.resolver(c) for r, c in por_proveedor.items()}, catalogo,
+                                    cfg.tipos_operacion_diot, vigente.resolver("gastos_generales"))
+    escribir_importable(terceros_coi, salida / f"COI_terceros_{cfg.rfc}_{anio}{mes:02d}.xlsx")
 
     txt_diot, problemas_diot = generar_txt_diot(diot, cfg.diot_efectos_fiscales, cfg.regiones_frontera_diot)
     escribir_txt_diot(txt_diot, salida / f"DIOT_{cfg.rfc}_{anio}{mes:02d}.txt")
@@ -323,7 +403,7 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
         "alertas_advertencia": sum(a.nivel == "advertencia" for a in alertas) + len(avisos),
         "iva_a_cargo": iva.iva_a_cargo, "iva_saldo_a_favor": iva.iva_saldo_a_favor,
         "iva_retenido_por_enterar": iva.iva_retenido_a_terceros_por_enterar,
-        "isr_a_pagar": isr["isr_a_pagar"], "proveedores_diot": len(diot),
+        "isr_a_pagar": isr["isr_a_pagar"], "proveedores_diot": len(diot), "terceros_coi": len(terceros_coi),
         "polizas": len(polizas), "polizas_descuadradas": len(descuadres),
         "movimientos_sin_cfdi": len(conc["movimientos_sin_cfdi"]) if conc else "",
         "avisos": avisos,

@@ -39,6 +39,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 - `papeles_<RFC>_<AAAAMM>.xlsx`, con las hojas Resumen, Alertas, CFDI, IVA, ISR, DIOT, PPD_pendientes, Pólizas, Balanza y Conciliación
 - `<RFC><AAAA><MM>CT.xml` (catálogo) y `<RFC><AAAA><MM>BN.xml` (balanza)
 - `DIOT_<RFC>_<AAAAMM>.txt`, el archivo de carga masiva de la DIOT (54 campos, UTF-8)
+- `COI_terceros_<RFC>_<AAAAMM>.xlsx`, el importable del catálogo de terceros de Aspel COI (ver [Importable de terceros para COI](#importable-de-terceros-para-coi))
 - `saldos_finales.json`, que el siguiente mes toma como saldos iniciales, y `catalogo.json`, con las cuentas de esos saldos
 
 ## Uso diario
@@ -60,6 +61,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
     "coeficiente_utilidad": "0.1250",
     "ingresos_acumulados_previos": "850000.00",
     "pagos_provisionales_previos": "31500.00",
+    "retenciones_isr_previas": "0.00",
     "cuentas_por_proveedor": {"XOJI740919U48": "gastos_generales"},
     "tipos_operacion_diot": {"XOJI740919U48": "03"}
   }]
@@ -69,6 +71,13 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 4. Ejecuta `python3 -m despacho lote cartera.json`.
 
 Valores de `regimen`: `pm`, `pf_empresarial` o `resico_pf`.
+
+**Acumulados de ISR.** El ejemplo arranca en noviembre, por eso trae los acumulados hasta octubre. Si cierras los meses en orden, captúralos sólo en el primer mes que procesas: cada cierre deja `acumulados_isr.json` (ingresos, deducciones, pagos provisionales y retenciones del ejercicio) y el mes siguiente parte de ahí. En enero empiezan en 0.
+
+- **Pagos provisionales:** se arrastra lo que la herramienta calculó pagar. Si se presentó otro importe, captura en la cartera del mes siguiente el total realmente pagado en el ejercicio; el valor capturado manda y el cierre avisa la diferencia.
+- **Mes faltante:** si no hay cierre del mes anterior ni valor en la cartera, el ISR toma 0 y el cierre lo avisa.
+- **Recálculo:** si vuelves a correr un mes y cambian sus acumulados, el aviso dice qué meses siguientes correr de nuevo.
+- El RESICO de personas físicas paga sobre los ingresos del mes y no acumula.
 
 Opciones de la DIOT por cliente:
 
@@ -109,7 +118,7 @@ Con `pf_empresarial`, las deducciones del mes suman gastos pagados, nómina e in
 
   `monto` es el importe deducible sin IVA y `tasa` el porcentaje anual; los define el contador. Opcionales: `fecha_baja` y `factor_actualizacion` (INPC). Si falta registrar un activo pagado en el mes, el cierre avisa. Esto sólo afecta el ISR: la depreciación contable y el traspaso a la cuenta de activo siguen siendo pólizas manuales.
 
-`deducciones_acumuladas_previas` debe incluir también la nómina y las inversiones de los meses anteriores.
+Las deducciones que se arrastran ya incluyen nómina e inversiones. Si capturas `deducciones_acumuladas_previas` a mano, inclúyelas también.
 
 ### Pólizas manuales y saldos iniciales
 
@@ -197,6 +206,35 @@ Si la factura final es PUE, el IVA va a *IVA acreditable pagado* y el saldo se p
 
 **REP.** El REP se registra en el mes de su `FechaPago` y sólo se toman los impuestos que trae. Aparece una alerta si un REP trae fechas de pago distintas entre sus nodos, si el IVA no corresponde a la tasa sobre la base, o si base + IVA − retenciones no cuadra con el monto pagado.
 
+## Importable de terceros para COI
+
+Cada cierre mensual deja `COI_terceros_<RFC>_<AAAAMM>.xlsx` con los proveedores que facturaron en el mes, en la plantilla de terceros que usa el despacho para Aspel COI:
+
+- **Hoja1:** fila 1 con la instrucción de cada columna, fila 2 con los encabezados (RFC, TIPO DE TERCERO, NOMBRE… JURISDICCIÓN) y un proveedor por renglón desde la fila 3. Todo va como texto para conservar los ceros de `04` o `01`.
+- **Detalle_Asignacion:** por proveedor, la cuenta asignada, número de CFDI, subtotal, IVA, total, conceptos principales y observaciones (sin cuenta asignada, no deducible, extranjero sin ID fiscal).
+- **Resumen_Cuentas:** gasto del periodo por cuenta y su porcentaje.
+
+Cómo se llena cada columna:
+
+| Columna | Origen |
+|---|---|
+| TIPO DE TERCERO | `04` nacional; `05` si el RFC es `XEXX010101000`; `15` si es `XAXX010101000` |
+| TIPO DE OPERACIÓN | `tipos_operacion_diot` de la cartera; si no está, `03` cuando hay retención de ISR y `85` en los demás. COI sólo acepta `85`, `03` y `06` |
+| CUENTA DE GASTOS ASOCIADA | `cuentas_por_proveedor`; sin asignación, la cuenta general, igual que en las pólizas |
+| ¿ES PROVEEDOR? | `S` |
+| METODO DE PAGO | La forma de pago más usada en sus facturas del periodo |
+
+Para que la columna de cuenta salga con el formato de COI (por ejemplo `6100-011-000`), el catálogo del cliente debe llevar esos números. Revisa la hoja Detalle_Asignacion antes de importar: los proveedores con "Sin cuenta asignada" conviene asignarlos primero (a mano o con `sugerir-cuentas`).
+
+Para el ejercicio completo, o de enero a un mes:
+
+```bash
+despacho coi-terceros --rfc EKU9003173C9 --xml clientes/EKU/xml --anio 2026 --hasta-mes 11 \
+    --cuentas clientes/EKU/cuentas_proveedores.json --operaciones clientes/EKU/operaciones.json \
+    --catalogo clientes/EKU/catalogo.json
+# -> salida/EKU9003173C9/COI_terceros_EKU9003173C9_202601-11.xlsx
+```
+
 ## Sugerencia de cuentas con Claude (opcional)
 
 Cada proveedor nuevo cae en "gastos generales" hasta que alguien le asigna su cuenta. El comando `sugerir-cuentas` manda a Claude los conceptos de las facturas de esos proveedores (descripción, clave de producto o servicio del SAT, uso CFDI e importe) junto con el catálogo del cliente, y devuelve por proveedor la cuenta sugerida, su nivel de confianza y una justificación.
@@ -237,6 +275,7 @@ despacho/
   impuestos.py                IVA flujo de efectivo; ISR PM, PF, RESICO
   inversiones.py              deducción mensual de activos (personas físicas)
   diot.py                     papel de trabajo y TXT de la DIOT (formato 2025)
+  coi.py                      importable del catálogo de terceros de Aspel COI
   polizas.py                  pólizas automáticas, catálogo, balanza
   contabilidad_electronica.py XML Anexo 24 (catálogo y balanza 1.3)
   conciliacion.py             estado de cuenta vs CFDI
