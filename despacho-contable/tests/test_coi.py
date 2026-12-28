@@ -1,8 +1,8 @@
+import csv
 import json
 import unittest
 from decimal import Decimal as D
-
-from openpyxl import load_workbook
+from pathlib import Path
 
 from despacho.cierre import ConfigCliente, cierre_mensual
 from despacho.cli import main
@@ -13,6 +13,23 @@ from tests.fabrica import CLIENTE, PROV_69B, PROV_HONORARIOS, PROV_PAPELERIA
 from tests.test_despacho import Base
 
 CATALOGO = {**CATALOGO_BASE, "honorarios": ("6100-008-001", "Personas Morales", "601.34", "D")}
+
+
+def renglones_coi(ruta: Path) -> tuple[list, list[tuple]]:
+    """(encabezados, renglones) de la hoja de importación.
+
+    openpyxl es opcional: sin él, ``escribir_importable`` deja un CSV con la misma hoja
+    (sin la fila de instrucciones), y CI corre las pruebas también así.
+    """
+    if not ruta.exists():
+        ruta = ruta.with_suffix(".csv")
+    if ruta.suffix == ".csv":
+        with open(ruta, encoding="utf-8-sig", newline="") as f:
+            filas = list(csv.reader(f))
+        return filas[0], [tuple(x) for x in filas[1:]]
+    from openpyxl import load_workbook
+    hoja = load_workbook(ruta)["Hoja1"]
+    return [c.value for c in hoja[2]], list(hoja.iter_rows(min_row=3, values_only=True))
 
 
 class TercerosCOITests(Base):
@@ -58,13 +75,15 @@ class TercerosCOITests(Base):
 
     def test_libro_con_la_plantilla_y_texto(self):
         destino = escribir_importable(self.terceros(), self.dir / "coi.xlsx")
+        encabezados, renglones = renglones_coi(destino)
+        self.assertEqual(encabezados, COLUMNAS)
+        self.assertEqual([r[1] for r in renglones], ["04", "04", "04"])  # con el cero: COI lo espera como texto
+        if destino.suffix != ".xlsx":
+            return
+        from openpyxl import load_workbook
         wb = load_workbook(destino)
         self.assertEqual(wb.sheetnames, ["Hoja1", "Detalle_Asignacion", "Resumen_Cuentas"])
-        hoja = wb["Hoja1"]
-        self.assertTrue(hoja["A1"].value.startswith("RFC del tercero"))
-        self.assertEqual([c.value for c in hoja[2]], COLUMNAS)
-        self.assertEqual(hoja["B3"].value, "04")  # con el cero: COI lo espera como texto
-        self.assertEqual(hoja.max_row, 5)
+        self.assertTrue(wb["Hoja1"]["A1"].value.startswith("RFC del tercero"))
         resumen = list(wb["Resumen_Cuentas"].values)
         self.assertEqual(resumen[1][:5], ("601-84", "Otros gastos generales", 3, 3, 10000))
 
@@ -74,7 +93,8 @@ class CierreCOITests(Base):
         cfg = ConfigCliente(rfc=CLIENTE, carpeta_xml=str(self.dir / "xml"))
         r = cierre_mensual(cfg, 2026, 11, self.dir / "salida")
         self.assertEqual(r["terceros_coi"], 3)
-        self.assertTrue((self.dir / "salida" / CLIENTE / "2026-11" / f"COI_terceros_{CLIENTE}_202611.xlsx").exists())
+        _, renglones = renglones_coi(self.dir / "salida" / CLIENTE / "2026-11" / f"COI_terceros_{CLIENTE}_202611.xlsx")
+        self.assertEqual(len(renglones), 3)
 
     def test_comando_del_ejercicio(self):
         cuentas = self.dir / "cuentas.json"
@@ -82,8 +102,8 @@ class CierreCOITests(Base):
         codigo = main(["coi-terceros", "--rfc", CLIENTE.lower(), "--xml", str(self.dir / "xml"), "--anio", "2026",
                        "--cuentas", str(cuentas), "--salida", str(self.dir / "salida")])
         self.assertEqual(codigo, 0)
-        hoja = load_workbook(self.dir / "salida" / CLIENTE / f"COI_terceros_{CLIENTE}_2026.xlsx")["Hoja1"]
-        filas = {f[0]: f for f in hoja.iter_rows(min_row=3, values_only=True)}
+        _, renglones = renglones_coi(self.dir / "salida" / CLIENTE / f"COI_terceros_{CLIENTE}_2026.xlsx")
+        filas = {f[0]: f for f in renglones}
         self.assertEqual(filas[PROV_HONORARIOS][7], "601-83")
         self.assertEqual(filas[PROV_PAPELERIA][7], "601-84")
 
