@@ -9,7 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import impuestos
-from .cierre import ConfigCliente, cierre_lote, cierre_mensual
+from .catalogo import ErrorCierre
+from .cierre import ConfigCliente, cierre_anual, cierre_lote, cierre_mensual
 from .reportes import escribir_libro
 
 
@@ -19,6 +20,12 @@ def _json(o):
 
 def _imprimir(d) -> None:
     print(json.dumps(d, default=_json, ensure_ascii=False, indent=2))
+
+
+def _argumentos_contables(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--catalogo", help="JSON del catálogo de cuentas del cliente")
+    p.add_argument("--polizas-manuales", help="JSON con pólizas que no nacen de un CFDI")
+    p.add_argument("--salida", default="salida")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,12 +43,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--coeficiente", default="0", help="Coeficiente de utilidad (PM)")
     p.add_argument("--lista-69b", help="CSV del listado completo 69-B del SAT")
     p.add_argument("--validar-sat", action="store_true", help="Consultar estado (vigente/cancelado) en el SAT")
-    p.add_argument("--salida", default="salida")
+    p.add_argument("--saldos-iniciales", help="JSON {clave: saldo} para el primer mes que se procesa")
+    p.add_argument("--iva-a-favor", default="0", help="Saldo de IVA a favor al abrir el primer mes")
+    _argumentos_contables(p)
+
+    p = sub.add_parser("cierre-anual", help="Cierre del ejercicio de un cliente (después de diciembre)")
+    p.add_argument("--rfc", required=True)
+    p.add_argument("--anio", type=int, required=True)
+    _argumentos_contables(p)
 
     p = sub.add_parser("lote", help="Cierre de toda la cartera desde un JSON")
     p.add_argument("config")
     p.add_argument("--anio", type=int)
-    p.add_argument("--mes", type=int)
+    p.add_argument("--mes", type=int, help="1 a 12, o 13 para el cierre anual")
 
     p = sub.add_parser("isr-resico", help="ISR mensual RESICO personas físicas")
     p.add_argument("ingresos")
@@ -78,6 +92,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--salida", default="salida")
 
     a = ap.parse_args(argv)
+    try:
+        return _ejecutar(a)
+    except ErrorCierre as ex:
+        print(f"Error: {ex}", file=sys.stderr)
+        return 1
+
+
+def _ejecutar(a: argparse.Namespace) -> int:
     D = Decimal
     if a.cmd == "cierre":
         lista = cancelados = None
@@ -91,8 +113,13 @@ def main(argv: list[str] | None = None) -> int:
             for uuid, err in errores:
                 print(f"No se pudo validar {uuid}: {err}", file=sys.stderr)
         cfg = ConfigCliente(rfc=a.rfc.upper(), carpeta_xml=a.xml, regimen=a.regimen,
-                            estado_cuenta=a.banco, coeficiente_utilidad=a.coeficiente)
+                            estado_cuenta=a.banco, coeficiente_utilidad=a.coeficiente, catalogo=a.catalogo,
+                            polizas_manuales=a.polizas_manuales, saldos_iniciales=a.saldos_iniciales,
+                            saldo_iva_a_favor=a.iva_a_favor)
         _imprimir(cierre_mensual(cfg, a.anio, a.mes, a.salida, lista, cancelados))
+    elif a.cmd == "cierre-anual":
+        cfg = ConfigCliente(rfc=a.rfc.upper(), carpeta_xml="", catalogo=a.catalogo, polizas_manuales=a.polizas_manuales)
+        _imprimir(cierre_anual(cfg, a.anio, a.salida))
     elif a.cmd == "lote":
         resultados = cierre_lote(a.config, a.anio, a.mes)
         destino = Path(a.config).parent / "salida" / "resumen_cartera.xlsx"
@@ -112,10 +139,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _sugerir_cuentas(a: argparse.Namespace) -> int:
+    from .catalogo import cargar_catalogo
     from .cfdi import leer_carpeta
     from .clasificador import clasificar, filtrar_periodo
     from .clasificador_ia import MODELO_POR_DEFECTO, ErrorClasificacionIA, aplicar_sugerencias, sugerir_cuentas
-    from .polizas import cargar_catalogo
 
     if (a.anio is None) != (a.mes is None):
         print("--anio y --mes van juntos", file=sys.stderr)

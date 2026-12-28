@@ -10,10 +10,8 @@ importación del sistema contable que use el despacho (COI, CONTPAQi, etc.).
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from decimal import Decimal
-from pathlib import Path
 
 from .cfdi import CERO, IMPUESTO_IEPS, IMPUESTO_ISR, IMPUESTO_IVA
 from .clasificador import (
@@ -42,6 +40,12 @@ CATALOGO_BASE: dict[str, tuple[str, str, str, str]] = {
     "gastos_generales":       ("601-84", "Otros gastos generales", "601.84", "D"),
     "gastos_no_deducibles":   ("601-83", "Gastos no deducibles", "601.83", "D"),
     "sueldos":                ("601-01", "Sueldos y salarios", "601.01", "D"),
+    # Cierre mensual de IVA y cierre anual (ver cierres.py).
+    "iva_a_favor":            ("113-10", "IVA a favor", "113.01", "D"),
+    "iva_por_pagar":          ("213-01", "IVA por pagar", "213.01", "A"),
+    "utilidades_anteriores":  ("304-01", "Utilidad de ejercicios anteriores", "304.01", "A"),
+    "perdidas_anteriores":    ("304-02", "Pérdida de ejercicios anteriores", "304.02", "D"),
+    "resultado_ejercicio":    ("305-01", "Utilidad del ejercicio", "305.01", "A"),
 }
 
 DOS = Decimal("0.01")
@@ -74,15 +78,6 @@ class Poliza:
     @property
     def diferencia(self) -> Decimal:
         return sum((m.cargo - m.abono for m in self.movimientos), CERO)
-
-
-def cargar_catalogo(ruta: str | Path | None) -> dict[str, tuple[str, str, str, str]]:
-    if not ruta:
-        return dict(CATALOGO_BASE)
-    datos = json.loads(Path(ruta).read_text(encoding="utf-8"))
-    catalogo = dict(CATALOGO_BASE)
-    catalogo.update({k: tuple(v) for k, v in datos.items()})
-    return catalogo
 
 
 def _gasto(k: Clasificado, cuentas_por_proveedor: dict[str, str]) -> str:

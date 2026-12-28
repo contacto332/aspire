@@ -8,17 +8,22 @@ XML de contabilidad electrónica -> conciliación bancaria -> libro de Excel.
 from __future__ import annotations
 
 import json
+from calendar import monthrange
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
 from . import impuestos
+from .catalogo import CatalogoVigente, ErrorCierre, catalogo_vigente, periodo
 from .cfdi import CERO, leer_carpeta
+from .cierres import (
+    MES_AJUSTES, agregar_manuales, cerrar_iva, cerrar_resultados, preparar_saldos, traspasar_retiradas,
+)
 from .clasificador import INGRESO, NC_EMITIDA, clasificar, filtrar_periodo, saldos_ppd
 from .conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from .contabilidad_electronica import generar_balanza_xml, generar_catalogo_xml
 from .diot import escribir_txt_diot, generar_diot, generar_txt_diot
-from .polizas import balanza, cargar_catalogo, generar_polizas, polizas_a_filas
+from .polizas import Poliza, balanza, generar_polizas, polizas_a_filas
 from .reportes import escribir_libro
 
 
@@ -37,6 +42,11 @@ class ConfigCliente:
     regiones_frontera_diot: dict[str, str] = field(default_factory=dict)
     # Campo 54 del TXT de la DIOT: manifiesto de que se dio efectos fiscales a los comprobantes.
     diot_efectos_fiscales: bool = True
+    # JSON con pólizas que no nacen de un CFDI (ver cierres.agregar_manuales).
+    polizas_manuales: str | None = None
+    # JSON {clave de cuenta: saldo} para el primer mes que se procesa.
+    saldos_iniciales: str | None = None
+    # Sólo para el primer mes: después se toma del saldo de la cuenta "iva_a_favor".
     saldo_iva_a_favor: str = "0"
     # Datos acumulados de meses anteriores para ISR provisional:
     coeficiente_utilidad: str = "0"
@@ -58,12 +68,112 @@ def ingresos_facturados(clasificados, anio, mes) -> Decimal:
     return total
 
 
-def _saldos_mes_anterior(salida_mes: Path, anio: int, mes: int) -> dict[str, Decimal]:
-    anterior = (anio - 1, 12) if mes == 1 else (anio, mes - 1)
-    ruta = salida_mes.parent / f"{anterior[0]}-{anterior[1]:02d}" / "saldos_finales.json"
+@dataclass
+class _Apertura:
+    saldos: dict[str, Decimal]
+    # Cuentas con las que se guardaron los saldos, para detectar cambios de naturaleza.
+    catalogo: dict[str, list[str]] = field(default_factory=dict)
+    avisos: list[str] = field(default_factory=list)
+
+
+def _leer_saldos(carpeta: Path) -> _Apertura | None:
+    ruta = carpeta / "saldos_finales.json"
     if not ruta.exists():
-        return {}
-    return {k: Decimal(v) for k, v in json.loads(ruta.read_text(encoding="utf-8")).items()}
+        return None
+    ruta_catalogo = carpeta / "catalogo.json"
+    return _Apertura(
+        {k: Decimal(v) for k, v in json.loads(ruta.read_text(encoding="utf-8")).items()},
+        json.loads(ruta_catalogo.read_text(encoding="utf-8")) if ruta_catalogo.exists() else {})
+
+
+def _guardar_saldos(carpeta: Path, filas_balanza: list[dict]) -> None:
+    """Guarda los saldos finales para que el siguiente periodo los tome como iniciales."""
+    (carpeta / "saldos_finales.json").write_text(
+        json.dumps({f["clave"]: str(f["saldo_final"]) for f in filas_balanza}, indent=2), encoding="utf-8")
+    (carpeta / "catalogo.json").write_text(
+        json.dumps({f["clave"]: [f["num_cta"], f["descripcion"], f["codigo_agrupador"], f["naturaleza"]]
+                    for f in filas_balanza}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _apertura(cfg: ConfigCliente, carpeta_cliente: Path, anio: int, mes: int) -> _Apertura:
+    """Saldos iniciales del mes. Enero parte del cierre anual, no de los saldos de diciembre."""
+    if mes > 1:
+        previa = _leer_saldos(carpeta_cliente / periodo(anio, mes - 1))
+    else:
+        previa = _leer_saldos(carpeta_cliente / periodo(anio - 1, MES_AJUSTES))
+        diciembre = None if previa else _leer_saldos(carpeta_cliente / periodo(anio - 1, 12))
+        if diciembre:
+            anual = _calcular_anual(cfg, anio - 1, diciembre)
+            previa = _Apertura(
+                {f["clave"]: f["saldo_final"] for f in anual.filas_cierre},
+                {f["clave"]: [f["num_cta"], f["descripcion"], f["codigo_agrupador"], f["naturaleza"]]
+                 for f in anual.filas_cierre},
+                [f"No se ha corrido el cierre anual de {anio - 1}: los saldos iniciales usan un cierre provisional. "
+                 "Al terminar el cierre anual vuelve a correr este mes."])
+    if previa:
+        return previa
+    if cfg.saldos_iniciales:
+        datos = json.loads(Path(cfg.saldos_iniciales).read_text(encoding="utf-8"))
+        return _Apertura({k: Decimal(str(v)) for k, v in datos.items()})
+    return _Apertura({}, avisos=["No hay saldos del mes anterior: la balanza parte de cero. Si el cliente ya tenía "
+                                 "contabilidad, captura sus saldos en 'saldos_iniciales'."])
+
+
+def _periodos_posteriores(carpeta_cliente: Path, actual: str, filas_balanza: list[dict]) -> list[str]:
+    """Periodos ya calculados que parten de saldos que este recálculo va a cambiar."""
+    previa = _leer_saldos(carpeta_cliente / actual)
+    nuevos = {f["clave"]: f["saldo_final"] for f in filas_balanza if f["saldo_final"]}
+    if previa and {k: v for k, v in previa.saldos.items() if v} == nuevos:
+        return []
+    return sorted(r.parent.name for r in carpeta_cliente.glob("*/saldos_finales.json") if r.parent.name > actual)
+
+
+def _aviso_posteriores(posteriores: list[str]) -> list[str]:
+    return [f"Cambiaron los saldos finales: vuelve a correr, en orden, {', '.join(posteriores)}"] if posteriores else []
+
+
+def _resolver_cuentas(polizas: list[Poliza], catalogo: CatalogoVigente) -> None:
+    """Cambia las cuentas retiradas por la que las sustituye."""
+    for p in polizas:
+        for m in p.movimientos:
+            m.cuenta = catalogo.resolver(m.cuenta)
+
+
+def _cuentas_por_proveedor(cfg: ConfigCliente, catalogo: CatalogoVigente) -> tuple[dict[str, str], list[str]]:
+    """Asignaciones válidas en el periodo. Una clave que no existe en ningún periodo es un error."""
+    validas, avisos, faltantes = {}, [], []
+    for rfc, clave in cfg.cuentas_por_proveedor.items():
+        if catalogo.resolver(clave) in catalogo.cuentas:
+            validas[rfc] = clave
+        elif clave in catalogo.futuras:
+            avisos.append(f"La cuenta '{clave}' de {rfc} aún no estaba vigente: se usa gastos_generales")
+        else:
+            faltantes.append(f"{rfc} usa '{clave}'")
+    if faltantes:
+        raise ErrorCierre("cuentas_por_proveedor: hay cuentas que no existen en el catálogo: " + "; ".join(faltantes))
+    return validas, avisos
+
+
+@dataclass
+class _Anual:
+    catalogo: dict[str, tuple[str, str, str, str]]
+    polizas: list[Poliza]
+    filas_ajustada: list[dict]  # con los ajustes, antes de cancelar resultados
+    filas_cierre: list[dict]    # después de cancelar resultados: apertura del siguiente ejercicio
+    utilidad: Decimal
+
+
+def _calcular_anual(cfg: ConfigCliente, anio: int, diciembre: _Apertura) -> _Anual:
+    vigente = catalogo_vigente(cfg.catalogo, periodo(anio, MES_AJUSTES))
+    saldos = preparar_saldos(diciembre.saldos, vigente, diciembre.catalogo)
+    polizas: list[Poliza] = []
+    agregar_manuales(polizas, cfg.polizas_manuales, vigente, anio, MES_AJUSTES)
+    _resolver_cuentas(polizas, vigente)
+    traspasadas = traspasar_retiradas(polizas, saldos, vigente, f"{anio}-12-31")
+    cuentas = vigente.cuentas | {c: vigente.retiradas[c] for c in traspasadas}
+    ajustada = balanza(polizas, cuentas, saldos)
+    utilidad = cerrar_resultados(polizas, ajustada, vigente, anio)
+    return _Anual(cuentas, polizas, ajustada, balanza(polizas, cuentas, saldos), utilidad)
 
 
 def _isr(cfg: ConfigCliente, clasificados, anio, mes) -> dict:
@@ -105,8 +215,31 @@ def _fila_cfdi(k) -> dict:
 
 def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
                    lista_69b: dict[str, str] | None = None, cancelados: set[str] | None = None) -> dict:
-    salida = Path(salida) / cfg.rfc / f"{anio}-{mes:02d}"
-    salida.mkdir(parents=True, exist_ok=True)
+    if not 1 <= mes <= 12:
+        raise ErrorCierre(f"Mes inválido: {mes}. Para el cierre del ejercicio usa cierre-anual")
+    carpeta_cliente = Path(salida) / cfg.rfc
+    salida = carpeta_cliente / periodo(anio, mes)
+    fin_de_mes = f"{anio}-{mes:02d}-{monthrange(anio, mes)[1]}"
+
+    # Las cuentas se validan primero: si hay un problema, no se escribe ningún archivo.
+    vigente = catalogo_vigente(cfg.catalogo, periodo(anio, mes))
+    por_proveedor, avisos = _cuentas_por_proveedor(cfg, vigente)
+    apertura = _apertura(cfg, carpeta_cliente, anio, mes)
+    avisos += apertura.avisos
+    saldos = preparar_saldos(apertura.saldos, vigente, apertura.catalogo)
+    # El saldo a favor vive en la contabilidad; el de la configuración sólo abre el primer mes.
+    clave_favor = vigente.resolver("iva_a_favor")
+    saldo_config = Decimal(cfg.saldo_iva_a_favor)
+    en_saldos = next((saldos[c] for c in ("iva_a_favor", clave_favor) if c in saldos), None)
+    if en_saldos is None:
+        if saldo_config:
+            saldos[clave_favor] = saldo_config
+        a_favor = saldo_config
+    else:
+        a_favor = en_saldos
+        if saldo_config and saldo_config != en_saldos:
+            avisos.append(f"saldo_iva_a_favor de la configuración ({saldo_config}) no se usó: la contabilidad trae "
+                          f"{en_saldos}")
 
     cfdis, errores = leer_carpeta(cfg.carpeta_xml)
     # Se clasifica TODO lo leído (no sólo el mes) para poder ligar complementos de pago
@@ -114,19 +247,31 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     clasificados, alertas = clasificar(cfdis, cfg.rfc, cancelados, lista_69b)
     del_mes = filtrar_periodo(clasificados, anio, mes)
 
-    iva = impuestos.calcular_iva(clasificados, anio, mes, Decimal(cfg.saldo_iva_a_favor))
+    iva = impuestos.calcular_iva(clasificados, anio, mes, max(a_favor, CERO))
     isr = _isr(cfg, clasificados, anio, mes)
     diot = generar_diot(clasificados, anio, mes, cfg.tipos_operacion_diot)
-    catalogo = cargar_catalogo(cfg.catalogo)
-    polizas = generar_polizas(del_mes, cfg.cuentas_por_proveedor)
+    polizas = generar_polizas(del_mes, por_proveedor)
     descuadres = [p for p in polizas if p.diferencia != 0]
-    filas_balanza = balanza(polizas, catalogo, _saldos_mes_anterior(salida, anio, mes))
-    # Se guardan los saldos finales para que el siguiente mes los tome como saldos iniciales.
-    (salida / "saldos_finales.json").write_text(
-        json.dumps({f["clave"]: str(f["saldo_final"]) for f in filas_balanza}, indent=2), encoding="utf-8")
+    agregar_manuales(polizas, cfg.polizas_manuales, vigente, anio, mes)
+    cerrar_iva(polizas, iva, fin_de_mes)
+    _resolver_cuentas(polizas, vigente)
+    traspasadas = traspasar_retiradas(polizas, saldos, vigente, f"{anio}-{mes:02d}-01")
+    # La cuenta retirada sigue en el catálogo del mes en que se traspasa su saldo.
+    catalogo = vigente.cuentas | {c: vigente.retiradas[c] for c in traspasadas}
+    filas_balanza = balanza(polizas, catalogo, saldos)
+    for f in filas_balanza:
+        # Tolerancia de un peso por redondeos de moneda extranjera.
+        if (f["clave"] in {vigente.resolver(c) for c in ("iva_trasladado_cobrado", "iva_acreditable_pagado")}
+                and abs(f["saldo_final"]) > 1):
+            avisos.append(f"Después del cierre de IVA, {f['num_cta']} {f['descripcion']} queda con saldo "
+                          f"{f['saldo_final']}: revisa meses anteriores sin cierre de IVA o pólizas manuales")
+    avisos += _aviso_posteriores(_periodos_posteriores(carpeta_cliente, periodo(anio, mes), filas_balanza))
 
+    salida.mkdir(parents=True, exist_ok=True)
+    _guardar_saldos(salida, filas_balanza)
     generar_catalogo_xml(cfg.rfc, anio, mes, catalogo, salida / f"{cfg.rfc}{anio}{mes:02d}CT.xml")
-    generar_balanza_xml(cfg.rfc, anio, mes, filas_balanza, salida / f"{cfg.rfc}{anio}{mes:02d}BN.xml")
+    generar_balanza_xml(cfg.rfc, anio, mes, filas_balanza, salida / f"{cfg.rfc}{anio}{mes:02d}BN.xml",
+                        catalogo=catalogo)
 
     txt_diot, problemas_diot = generar_txt_diot(diot, cfg.diot_efectos_fiscales, cfg.regiones_frontera_diot)
     escribir_txt_diot(txt_diot, salida / f"DIOT_{cfg.rfc}_{anio}{mes:02d}.txt")
@@ -152,12 +297,13 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
         "rfc": cfg.rfc, "nombre": cfg.nombre, "periodo": f"{anio}-{mes:02d}",
         "xml_leidos": len(cfdis), "xml_con_error": len(errores), "cfdi_del_mes": len(del_mes),
         "alertas_error": sum(a.nivel == "error" for a in alertas) + len(problemas_diot),
-        "alertas_advertencia": sum(a.nivel == "advertencia" for a in alertas),
+        "alertas_advertencia": sum(a.nivel == "advertencia" for a in alertas) + len(avisos),
         "iva_a_cargo": iva.iva_a_cargo, "iva_saldo_a_favor": iva.iva_saldo_a_favor,
         "iva_retenido_por_enterar": iva.iva_retenido_a_terceros_por_enterar,
         "isr_a_pagar": isr["isr_a_pagar"], "proveedores_diot": len(diot),
         "polizas": len(polizas), "polizas_descuadradas": len(descuadres),
         "movimientos_sin_cfdi": len(conc["movimientos_sin_cfdi"]) if conc else "",
+        "avisos": avisos,
     }
     hojas = {
         "Resumen": [{"concepto": k, "valor": v} for k, v in resumen.items()],
@@ -169,7 +315,8 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
              "mensaje": f"Póliza {p.tipo}-{p.numero} descuadrada por {p.diferencia}"} for p in descuadres] + [
             # El SAT rechaza el TXT completo si un renglón no cumple el instructivo: se revisa antes de subirlo.
             {"nivel": "error", "uuid": "", "rfc_contraparte": "", "mensaje": f"DIOT TXT: {m}"}
-            for m in problemas_diot],
+            for m in problemas_diot] + [
+            {"nivel": "advertencia", "uuid": "", "rfc_contraparte": "", "mensaje": m} for m in avisos],
         "CFDI": [_fila_cfdi(k) for k in del_mes],
         "IVA": [{"concepto": k, "importe": v} for k, v in iva.como_dict().items()],
         "ISR": [{"concepto": k, "valor": v} for k, v in isr.items()],
@@ -184,8 +331,43 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
     return resumen
 
 
+def cierre_anual(cfg: ConfigCliente, anio: int, salida: str | Path) -> dict:
+    """Cierre del ejercicio (periodo 13), a partir de los saldos de diciembre.
+
+    Registra los ajustes anuales, cancela las cuentas de resultados y deja los saldos con los
+    que abre enero. La balanza XML lleva los ajustes, pero no la cancelación de resultados.
+    No calcula el ISR anual ni la PTU: se capturan como pólizas manuales con ``ajuste_anual``.
+    """
+    carpeta_cliente = Path(salida) / cfg.rfc
+    diciembre = _leer_saldos(carpeta_cliente / periodo(anio, 12))
+    if diciembre is None:
+        raise ErrorCierre(f"No hay saldos de diciembre de {anio}: corre primero el cierre de ese mes")
+    anual = _calcular_anual(cfg, anio, diciembre)
+    faltan = [periodo(anio, m) for m in range(1, 13)
+              if not (carpeta_cliente / periodo(anio, m) / "saldos_finales.json").exists()]
+    avisos = [f"Meses del ejercicio sin cierre: {', '.join(faltan)}"] if faltan else []
+    actual = periodo(anio, MES_AJUSTES)
+    avisos += _aviso_posteriores(_periodos_posteriores(carpeta_cliente, actual, anual.filas_cierre))
+
+    destino = carpeta_cliente / actual
+    destino.mkdir(parents=True, exist_ok=True)
+    _guardar_saldos(destino, anual.filas_cierre)
+    generar_balanza_xml(cfg.rfc, anio, MES_AJUSTES, anual.filas_ajustada,
+                        destino / f"{cfg.rfc}{anio}{MES_AJUSTES}BN.xml", catalogo=anual.catalogo)
+    resumen: dict = {"rfc": cfg.rfc, "nombre": cfg.nombre, "periodo": actual,
+                     "utilidad_contable": anual.utilidad, "polizas": len(anual.polizas), "avisos": avisos}
+    archivos = escribir_libro({
+        "Resumen": [{"concepto": k, "valor": v} for k, v in resumen.items()],
+        "Polizas": polizas_a_filas(anual.polizas, anual.catalogo),
+        "Balanza_ajustada": anual.filas_ajustada,
+        "Balanza_cierre": anual.filas_cierre,
+    }, destino / f"cierre_anual_{cfg.rfc}_{anio}.xlsx")
+    resumen["archivos"] = [str(a) for a in archivos]
+    return resumen
+
+
 def cierre_lote(ruta_config: str | Path, anio: int | None = None, mes: int | None = None) -> list[dict]:
-    """Procesa todos los clientes de un JSON de cartera (ver ejemplos/cartera.json)."""
+    """Procesa todos los clientes de un JSON de cartera (ver ejemplos/cartera.json). Mes 13 = cierre anual."""
     ruta_config = Path(ruta_config)
     base = ruta_config.parent
     datos = json.loads(ruta_config.read_text(encoding="utf-8"))
@@ -198,12 +380,14 @@ def cierre_lote(ruta_config: str | Path, anio: int | None = None, mes: int | Non
     resultados = []
     for c in datos["clientes"]:
         # Rutas relativas al archivo de configuración, para poder mover la carpeta completa.
-        for clave in ("carpeta_xml", "estado_cuenta", "catalogo"):
+        for clave in ("carpeta_xml", "estado_cuenta", "catalogo", "polizas_manuales", "saldos_iniciales"):
             if c.get(clave):
                 c[clave] = str(base / c[clave])
         cfg = ConfigCliente(**c)
         try:
-            resultados.append(cierre_mensual(cfg, anio, mes, base / datos.get("salida", "salida"), lista))
+            destino = base / datos.get("salida", "salida")
+            resultados.append(cierre_anual(cfg, anio, destino) if mes == MES_AJUSTES
+                              else cierre_mensual(cfg, anio, mes, destino, lista))
         except Exception as ex:  # noqa: BLE001 - un cliente con error no debe detener la cartera
             resultados.append({"rfc": cfg.rfc, "error": str(ex)})
     return resultados

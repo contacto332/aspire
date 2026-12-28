@@ -99,12 +99,14 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
             no_acreditable += no_acred
             ret_terceros += ret
 
+    # Se redondea antes de restar para que la póliza de cierre de IVA cuadre al centavo.
+    trasladado, ret_clientes, acreditable = _r(trasladado), _r(ret_clientes), _r(acreditable)
     neto = trasladado - ret_clientes - acreditable
-    aplicado = min(saldo_a_favor_anterior, neto) if neto > 0 else CERO
+    aplicado = min(_r(saldo_a_favor_anterior), neto) if neto > 0 else CERO
     neto -= aplicado
     return ResultadoIVA(
         anio, mes,
-        _r(trasladado), _r(ret_clientes), _r(acreditable), _r(no_acreditable), _r(aplicado),
+        trasladado, ret_clientes, acreditable, _r(no_acreditable), _r(aplicado),
         _r(max(neto, CERO)), _r(max(-neto, CERO)), _r(ret_terceros),
     )
 
