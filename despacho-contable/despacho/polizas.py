@@ -28,6 +28,7 @@ CATALOGO_BASE: dict[str, tuple[str, str, str, str]] = {
     "anticipo_proveedores":   ("120-01", "Anticipo a proveedores nacional", "120.01", "D"),
     "isr_retenido_clientes":  ("113-02", "ISR retenido por clientes (a favor)", "113.02", "D"),
     "iva_retenido_clientes":  ("113-01", "IVA retenido por clientes (a favor)", "113.01", "D"),
+    "anticipo_clientes":      ("206-01", "Anticipo de clientes nacional", "206.01", "A"),
     "proveedores":            ("201-01", "Proveedores nacionales", "201.01", "A"),
     "acreedores":             ("205-01", "Acreedores diversos", "205.01", "A"),
     "iva_trasladado_cobrado": ("208-01", "IVA trasladado cobrado", "208.01", "A"),
@@ -110,18 +111,26 @@ def generar_polizas(clasificados: list[Clasificado],
         c = k.cfdi
         iva = c.iva_trasladado()
         if k.categoria == INGRESO:
-            p = nueva("D", k, "Factura emitida")
-            p.cargo("clientes", c.total_mxn)
+            p = nueva("D", k, "Anticipo de cliente" if c.es_anticipo else "Factura emitida")
+            # Igual que con proveedores: el anticipo cobrado es un pasivo hasta la factura final,
+            # que lo cancela y sólo lleva el IVA que falta.
+            iva_factura = iva - k.anticipo_aplicado_iva
+            neto = c.total_mxn - k.anticipo_aplicado_base - k.anticipo_aplicado_iva
+            p.cargo("clientes", neto)
+            p.cargo("anticipo_clientes", k.anticipo_aplicado_base)
             p.cargo("isr_retenido_clientes", c.retenido(IMPUESTO_ISR))
             p.cargo("iva_retenido_clientes", c.retenido(IMPUESTO_IVA))
-            p.abono("ventas", c.subtotal_neto_mxn)
-            p.abono("iva_trasladado_no_cobrado" if c.metodo_pago == "PPD" else "iva_trasladado_cobrado", iva)
+            p.abono("anticipo_clientes" if c.es_anticipo else "ventas", c.subtotal_neto_mxn)
+            p.abono("iva_trasladado_no_cobrado" if c.metodo_pago == "PPD" else "iva_trasladado_cobrado", iva_factura)
             p.abono("ieps_trasladado", c.trasladado(IMPUESTO_IEPS))
             if c.metodo_pago != "PPD":
                 # PUE: se considera cobrada en el acto, se salda contra bancos.
-                p.cargo("bancos", c.total_mxn)
-                p.abono("clientes", c.total_mxn)
+                p.cargo("bancos", neto)
+                p.abono("clientes", neto)
         elif k.categoria == NC_EMITIDA:
+            if k.aplicacion_en_factura:
+                # Su efecto ya está en el asiento de la factura final (cargo al anticipo).
+                continue
             p = nueva("D", k, "Nota de crédito emitida")
             p.cargo("devoluciones_ventas", c.subtotal_neto_mxn)
             p.cargo("iva_trasladado_cobrado" if k.afecta_flujo else "iva_trasladado_no_cobrado", iva)

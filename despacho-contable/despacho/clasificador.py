@@ -25,6 +25,8 @@ TRASLADO = "traslado"
 AJENO = "ajeno"                  # ni emisor ni receptor es el cliente
 
 USOS_SIN_EFECTOS = {"S01", "P01"}  # P01 sólo existió en 3.3 ("Por definir")
+# Usos I01 a I08 del catálogo c_UsoCFDI: construcciones, mobiliario, transporte, cómputo, etc.
+USOS_INVERSION = {f"I0{n}" for n in range(1, 9)}
 LIMITE_EFECTIVO = Decimal("2000")  # Art. 27 fr. III LISR
 
 
@@ -50,13 +52,17 @@ class Clasificado:
     # Sólo notas de crédito: si disminuyen el IVA (y el ISR en flujo) del mes. Ver
     # ``_regla_notas_credito``.
     afecta_flujo: bool = True
-    # Sólo facturas recibidas que aplican un anticipo (TipoRelacion 07): valor antes de
+    # Sólo facturas que aplican un anticipo (TipoRelacion 07): valor antes de
     # impuestos e IVA del anticipo aplicado, tomados de la nota de crédito con forma 30.
     anticipo_aplicado_base: Decimal = Decimal("0")
     anticipo_aplicado_iva: Decimal = Decimal("0")
-    # Sólo notas de crédito recibidas con forma 30 cuya aplicación ya quedó en el asiento de
+    # Sólo notas de crédito con forma 30 cuya aplicación ya quedó en el asiento de
     # la factura final: no generan póliza propia.
     aplicacion_en_factura: bool = False
+
+
+def es_inversion(c: CFDI) -> bool:
+    return c.tipo == "I" and c.uso_cfdi in USOS_INVERSION
 
 
 def categorizar(c: CFDI, rfc: str) -> Clasificado:
@@ -138,7 +144,7 @@ def clasificar(
 
     _propagar_deducibilidad_a_pagos(resultado)
     alertas.extend(_regla_notas_credito(resultado))
-    alertas.extend(_aplicar_anticipos_proveedores(resultado))
+    alertas.extend(_aplicar_anticipos(resultado))
     alertas.extend(_revisar_reps(resultado))
     alertas.extend(_ppd_sin_complemento(resultado))
     return resultado, alertas
@@ -196,31 +202,37 @@ def _regla_notas_credito(clasificados: list[Clasificado]) -> list[Alerta]:
     return alertas
 
 
-def _aplicar_anticipos_proveedores(clasificados: list[Clasificado]) -> list[Alerta]:
+def _aplicar_anticipos(clasificados: list[Clasificado]) -> list[Alerta]:
     """Liga la nota de crédito de aplicación de anticipo (forma 30) con la factura final.
 
-    Mecánica acordada con el despacho (opción A): el asiento de la factura final ya abona
-    el anticipo (valor antes de impuestos) y sólo lleva como IVA el de la factura menos el
-    del anticipo, que se acreditó cuando se pagó. Por eso la nota de crédito no genera
-    póliza propia. Ejemplo: anticipo 10,000 + 1,600; factura final 50,000 + 8,000 PPD:
+    Mecánica acordada con el despacho (opción A), igual para proveedores y clientes: el asiento
+    de la factura final ya cancela el anticipo (valor antes de impuestos) y sólo lleva como IVA
+    el de la factura menos el del anticipo, que se acreditó o causó cuando se pagó. Por eso la
+    nota de crédito no genera póliza propia. Ejemplo de proveedor: anticipo 10,000 + 1,600;
+    factura final 50,000 + 8,000 PPD:
       cargo gasto 50,000 / cargo IVA pendiente 6,400 / abono anticipo 10,000 /
       abono proveedores 46,400.
     """
+    return (_aplicar_anticipos_de(clasificados, GASTO, NC_RECIBIDA)
+            + _aplicar_anticipos_de(clasificados, INGRESO, NC_EMITIDA))
+
+
+def _aplicar_anticipos_de(clasificados: list[Clasificado], categoria: str, categoria_nota: str) -> list[Alerta]:
     alertas: list[Alerta] = []
-    gastos = {k.cfdi.uuid: k for k in clasificados if k.categoria == GASTO}
+    facturas = {k.cfdi.uuid: k for k in clasificados if k.categoria == categoria}
     for k in clasificados:
         c = k.cfdi
-        if k.categoria != NC_RECIBIDA or c.forma_pago != FORMA_APLICACION_ANTICIPO:
+        if k.categoria != categoria_nota or c.forma_pago != FORMA_APLICACION_ANTICIPO:
             continue
         destino = None
         for u in c.relacionados:
-            g = gastos.get(u)
-            if g is None:
+            f = facturas.get(u)
+            if f is None:
                 continue
             # Si la nota se relacionó con la factura del anticipo, el destino es la factura
             # final que a su vez se relaciona (07) con ese anticipo.
-            destino = (next((x for x in gastos.values() if u in x.cfdi.relacionados_tipo("07")), None)
-                       if g.cfdi.es_anticipo else g)
+            destino = (next((x for x in facturas.values() if u in x.cfdi.relacionados_tipo("07")), None)
+                       if f.cfdi.es_anticipo else f)
             if destino is not None:
                 break
         if destino is None:
@@ -229,11 +241,11 @@ def _aplicar_anticipos_proveedores(clasificados: list[Clasificado]) -> list[Aler
         destino.anticipo_aplicado_iva += c.iva_trasladado()
         k.aplicacion_en_factura = True
 
-    for k in gastos.values():
+    for k in facturas.values():
         if k.cfdi.relacionados_tipo("07") and not k.anticipo_aplicado_base:
             alertas.append(Alerta("advertencia", k.cfdi.uuid, k.contraparte_rfc,
                                   "Factura con anticipo (relación 07) sin la nota de crédito de aplicación "
-                                  "(forma 30) en el lote: se registró completa, sin abonar el anticipo"))
+                                  "(forma 30) en el lote: se registró completa, sin aplicar el anticipo"))
     return alertas
 
 

@@ -132,6 +132,7 @@ class Nomina:
     total_percepciones: Decimal = CERO
     total_deducciones: Decimal = CERO
     total_otros_pagos: Decimal = CERO
+    total_exento: Decimal = CERO  # parte de las percepciones exenta de ISR para el trabajador
     isr_retenido: Decimal = CERO
     curp: str = ""
     num_empleado: str = ""
@@ -304,12 +305,14 @@ def _leer_nomina(raiz: ET.Element) -> Nomina | None:
     if nom is None:
         return None
     deducciones = _hijo(nom, "Deducciones")
+    percepciones = _hijo(nom, "Percepciones")
     receptor = _hijo(nom, "Receptor")
     return Nomina(
         fecha_pago=nom.get("FechaPago", ""),
         total_percepciones=_dec(nom.get("TotalPercepciones")),
         total_deducciones=_dec(nom.get("TotalDeducciones")),
         total_otros_pagos=_dec(nom.get("TotalOtrosPagos")),
+        total_exento=_dec(percepciones.get("TotalExento")) if percepciones is not None else CERO,
         isr_retenido=_dec(deducciones.get("TotalImpuestosRetenidos")) if deducciones is not None else CERO,
         curp=receptor.get("Curp", "") if receptor is not None else "",
         num_empleado=receptor.get("NumEmpleado", "") if receptor is not None else "",

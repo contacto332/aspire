@@ -1,7 +1,7 @@
 """Pre-cálculo de IVA mensual e ISR provisional a partir de los CFDI clasificados.
 
 Todos los resultados son *papeles de trabajo* para revisión del contador; no
-sustituyen el criterio profesional (p. ej. proporción de IVA acreditable,
+sustituyen el criterio profesional (p. ej. valores que excluye el art. 5-C LIVA,
 deducciones sin CFDI, ajustes por inflación, PTU, estímulos, etc.).
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .cfdi import CERO, IMPUESTO_ISR, IMPUESTO_IVA
 from .clasificador import (
-    COBRO, GASTO, INGRESO, NC_EMITIDA, NC_RECIBIDA, PAGO, Clasificado, filtrar_periodo,
+    COBRO, GASTO, INGRESO, NC_EMITIDA, NC_RECIBIDA, NOMINA, PAGO, Clasificado, es_inversion, filtrar_periodo,
 )
 
 DOS = Decimal("0.01")
@@ -57,9 +57,38 @@ class ResultadoIVA:
     iva_a_cargo: Decimal
     iva_saldo_a_favor: Decimal
     iva_retenido_a_terceros_por_enterar: Decimal
+    # Sólo si hubo ingresos exentos cobrados en el mes (art. 5 fr. V LIVA); si no, None y cero.
+    proporcion_acreditamiento: Decimal | None = None
+    iva_no_acreditable_proporcion: Decimal = CERO
 
     def como_dict(self) -> dict:
         return asdict(self)
+
+
+def proporcion_acreditamiento(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal | None:
+    """Actos gravados / (gravados + exentos) cobrados en el mes, a cuatro decimales.
+
+    Criterio del despacho: sólo se calcula si hubo ingresos exentos; si no, devuelve ``None``. La
+    tasa 0% cuenta como gravada. No distingue los valores que el art. 5-C LIVA excluye (venta de
+    activos fijos, por ejemplo) ni considera los actos no objeto del impuesto.
+    """
+    gravado = exento = CERO
+    for k in filtrar_periodo(clasificados, anio, mes):
+        c = k.cfdi
+        if k.categoria == INGRESO and c.metodo_pago != "PPD":
+            gravado += c.base_iva()
+            exento += c.base_iva(exento=True)
+        elif k.categoria == NC_EMITIDA and k.afecta_flujo:
+            gravado -= c.base_iva()
+            exento -= c.base_iva(exento=True)
+        elif k.categoria == COBRO:
+            t = c.pagos_totales
+            gravado += sum((t.get(f"TotalTrasladosBaseIVA{x}", CERO) for x in ("16", "8", "0")), CERO)
+            exento += t.get("TotalTrasladosBaseIVAExento", CERO)
+    if exento <= CERO:
+        return None
+    gravado = max(gravado, CERO)
+    return (gravado / (gravado + exento)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
 def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
@@ -72,6 +101,8 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
       sólo bajan el saldo de una factura (forma 99, o forma 30 sobre una PPD); ver
       ``clasificador._regla_notas_credito``.
     - IVA de gastos marcados como no deducibles se reporta como no acreditable.
+    - Con ingresos exentos en el mes, el acreditable se multiplica por la proporción. Se aplica
+      a todos los gastos: el CFDI no dice cuáles son exclusivos de actos gravados o exentos.
     """
     trasladado = ret_clientes = acreditable = no_acreditable = ret_terceros = CERO
     for k in filtrar_periodo(clasificados, anio, mes):
@@ -103,6 +134,11 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
 
     # Se redondea antes de restar para que la póliza de cierre de IVA cuadre al centavo.
     trasladado, ret_clientes, acreditable = _r(trasladado), _r(ret_clientes), _r(acreditable)
+    proporcion = proporcion_acreditamiento(clasificados, anio, mes)
+    por_proporcion = CERO
+    if proporcion is not None:
+        por_proporcion = acreditable - _r(acreditable * proporcion)
+        acreditable -= por_proporcion
     neto = trasladado - ret_clientes - acreditable
     aplicado = min(_r(saldo_a_favor_anterior), neto) if neto > 0 else CERO
     neto -= aplicado
@@ -110,6 +146,7 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
         anio, mes,
         trasladado, ret_clientes, acreditable, _r(no_acreditable), _r(aplicado),
         _r(max(neto, CERO)), _r(max(-neto, CERO)), _r(ret_terceros),
+        proporcion, _r(por_proporcion),
     )
 
 
@@ -131,16 +168,42 @@ def ingresos_cobrados(clasificados: list[Clasificado], anio: int, mes: int) -> D
 
 
 def deducciones_pagadas(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:
-    """Gastos con CFDI pagados en el mes (sólo deducibles). No incluye nómina ni inversiones."""
+    """Gastos con CFDI pagados en el mes (sólo deducibles).
+
+    No incluye nómina (``nomina_deducible``) ni compras de activos, que se deducen por
+    porcentajes anuales (``inversiones.deduccion_inversiones``).
+    """
     total = CERO
+    activos = {k.cfdi.uuid for k in clasificados if k.categoria == GASTO and k.deducible and es_inversion(k.cfdi)}
     for k in filtrar_periodo(clasificados, anio, mes):
         c = k.cfdi
         if k.categoria == GASTO and c.metodo_pago != "PPD" and k.deducible:
-            total += c.subtotal_neto_mxn
-        elif k.categoria == NC_RECIBIDA and k.afecta_flujo:
+            if c.uuid not in activos:
+                total += c.subtotal_neto_mxn
+        elif k.categoria == NC_RECIBIDA and k.afecta_flujo and not activos.intersection(c.relacionados):
             total -= c.subtotal_neto_mxn
         elif k.categoria == PAGO:
-            total += _base_pago(k) * (1 - k.fraccion_no_deducible)
+            documentos = [d for p in c.pagos for d in p.documentos]
+            pagado = sum((d.imp_pagado for d in documentos), CERO)
+            de_activos = sum((d.imp_pagado for d in documentos if d.uuid in activos), CERO)
+            fraccion_activos = de_activos / pagado if pagado else CERO
+            total += _base_pago(k) * max(1 - k.fraccion_no_deducible - fraccion_activos, CERO)
+    return _r(total)
+
+
+def nomina_deducible(clasificados: list[Clasificado], anio: int, mes: int,
+                     factor_exento: Decimal = Decimal("0.47")) -> Decimal:
+    """Nómina pagada en el mes, según la FechaPago del complemento.
+
+    De los pagos exentos para el trabajador sólo se deduce el 47%, o el 53% si las prestaciones
+    no disminuyeron respecto del ejercicio anterior (art. 28 fr. XXX LISR). No incluye "otros
+    pagos" (subsidio al empleo, reembolsos), que no son sueldo.
+    """
+    total = CERO
+    for k in clasificados:
+        n = k.cfdi.nomina
+        if k.categoria == NOMINA and n and n.fecha_pago[:7] == f"{anio}-{mes:02d}":
+            total += n.total_percepciones - n.total_exento * (1 - factor_exento)
     return _r(total)
 
 
@@ -205,24 +268,37 @@ def isr_pm_provisional(ingresos_acumulados: Decimal, coeficiente_utilidad: Decim
     }
 
 
-@lru_cache(maxsize=8)
-def _tarifa_cacheada(ruta: str) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
-    return tuple(cargar_tarifa(ruta))
+_RUTA_TARIFAS = Path(__file__).parent / "datos" / "tarifa_isr_mensual.json"
 
 
-def cargar_tarifa(ruta: str | Path | None = None) -> list[tuple[Decimal, Decimal, Decimal]]:
-    ruta = Path(ruta) if ruta else Path(__file__).parent / "datos" / "tarifa_isr_mensual.json"
-    datos = json.loads(ruta.read_text(encoding="utf-8"))
-    return [
+@lru_cache(maxsize=1)
+def _tarifas() -> dict:
+    # Se cachea: en lote se aplica cientos de veces por cartera.
+    return json.loads(_RUTA_TARIFAS.read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=16)
+def cargar_tarifa(anio: int) -> tuple[tuple[Decimal, Decimal, Decimal], ...]:
+    """Renglones (límite inferior, cuota fija, tasa) de la tarifa mensual del ejercicio."""
+    vigentes = [t for t in _tarifas()["tarifas"] if t["desde"] <= anio]
+    if not vigentes:
+        raise ValueError(f"No hay tarifa de ISR capturada para {anio}")
+    return tuple(
         (Decimal(r["limite_inferior"]), Decimal(r["cuota_fija"]), Decimal(r["porcentaje"]) / 100)
-        for r in datos["renglones"]
-    ]
+        for r in max(vigentes, key=lambda t: t["desde"])["renglones"]
+    )
 
 
-def aplicar_tarifa(base: Decimal, meses: int = 1, tarifa=None) -> Decimal:
+def aviso_tarifa(anio: int) -> str:
+    """Advertencia si el ejercicio es posterior al último revisado; vacío si no la hay."""
+    ultimo = _tarifas()["verificado_hasta"]
+    return (f"El ISR usa la tarifa de {ultimo}: revisa si el Anexo 8 de la RMF {anio} la cambió"
+            if anio > ultimo else "")
+
+
+def aplicar_tarifa(base: Decimal, meses: int = 1, *, anio: int) -> Decimal:
     """Aplica la tarifa mensual elevada a ``meses`` (art. 106 LISR, pagos provisionales PF)."""
-    # Se cachea la tarifa por defecto: en lote se aplica cientos de veces por cartera.
-    tarifa = tarifa or _tarifa_cacheada(str(Path(__file__).parent / "datos" / "tarifa_isr_mensual.json"))
+    tarifa = cargar_tarifa(anio)
     if base <= 0:
         return CERO
     # Se toma el renglón con el mayor límite inferior (×meses) que no excede la base.
@@ -235,10 +311,10 @@ def aplicar_tarifa(base: Decimal, meses: int = 1, tarifa=None) -> Decimal:
 def isr_pf_actividad_empresarial(ingresos_acumulados: Decimal, deducciones_acumuladas: Decimal, mes: int,
                                  pagos_provisionales_previos: Decimal = CERO,
                                  retenciones_acumuladas: Decimal = CERO,
-                                 perdidas_pendientes: Decimal = CERO) -> dict:
+                                 perdidas_pendientes: Decimal = CERO, *, anio: int) -> dict:
     """Pago provisional PF actividad empresarial / profesional (art. 106 LISR)."""
     base = max(ingresos_acumulados - deducciones_acumuladas - perdidas_pendientes, CERO)
-    causado = aplicar_tarifa(base, meses=mes)
+    causado = aplicar_tarifa(base, meses=mes, anio=anio)
     pagar = causado - pagos_provisionales_previos - retenciones_acumuladas
     return {
         "regimen": "PF actividad empresarial y profesional (art. 106 LISR)",

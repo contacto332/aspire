@@ -149,7 +149,9 @@ def cerrar_iva(polizas: list[Poliza], iva: ResultadoIVA, fecha: str) -> None:
     movimientos = [
         ("iva_trasladado_cobrado", iva.iva_trasladado_cobrado),
         ("iva_retenido_clientes", -iva.iva_retenido_por_clientes),
-        ("iva_acreditable_pagado", -iva.iva_acreditable_pagado),
+        ("iva_acreditable_pagado", -iva.iva_acreditable_pagado - iva.iva_no_acreditable_proporcion),
+        # El IVA que no se acredita por la proporción es costo.
+        ("gastos_generales", iva.iva_no_acreditable_proporcion),
         ("iva_a_favor", iva.iva_saldo_a_favor - iva.saldo_a_favor_aplicado),
         ("iva_por_pagar", -iva.iva_a_cargo),
     ]

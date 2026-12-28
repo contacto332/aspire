@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -72,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("ingresos_acumulados")
     p.add_argument("deducciones_acumuladas")
     p.add_argument("mes", type=int)
+    p.add_argument("--anio", type=int, default=date.today().year, help="Ejercicio de la tarifa (por defecto, el actual)")
     p.add_argument("--pagos-previos", default="0")
     p.add_argument("--retenciones", default="0")
 
@@ -132,7 +134,7 @@ def _ejecutar(a: argparse.Namespace) -> int:
                                                D(a.perdidas), D(a.retenciones)))
     elif a.cmd == "isr-pf":
         _imprimir(impuestos.isr_pf_actividad_empresarial(D(a.ingresos_acumulados), D(a.deducciones_acumuladas),
-                                                         a.mes, D(a.pagos_previos), D(a.retenciones)))
+                                                         a.mes, D(a.pagos_previos), D(a.retenciones), anio=a.anio))
     elif a.cmd == "sugerir-cuentas":
         return _sugerir_cuentas(a)
     return 0

@@ -22,6 +22,7 @@ from .cierres import (
 from .clasificador import INGRESO, NC_EMITIDA, clasificar, filtrar_periodo, saldos_ppd
 from .conciliacion import candidatos_desde_cfdi, conciliar, leer_estado_cuenta
 from .contabilidad_electronica import generar_balanza_xml, generar_catalogo_xml
+from .inversiones import deduccion_inversiones, facturas_sin_registrar
 from .diot import escribir_txt_diot, generar_diot, generar_txt_diot
 from .polizas import Poliza, balanza, generar_polizas, polizas_a_filas
 from .reportes import escribir_libro
@@ -55,6 +56,10 @@ class ConfigCliente:
     pagos_provisionales_previos: str = "0"
     retenciones_isr_previas: str = "0"
     perdidas_pendientes: str = "0"
+    # Sólo pf_empresarial. Activos que se deducen por porcentajes anuales (ver inversiones.py) y parte
+    # deducible de la nómina exenta: "0.47", o "0.53" si no disminuyeron las prestaciones.
+    inversiones: list[dict] = field(default_factory=list)
+    factor_nomina_exenta: str = "0.47"
 
 
 def ingresos_facturados(clasificados, anio, mes) -> Decimal:
@@ -182,14 +187,22 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes) -> dict:
         return impuestos.isr_resico_pf(impuestos.ingresos_cobrados(clasificados, anio, mes),
                                        impuestos.isr_retenido_por_clientes(clasificados, anio, mes))
     if cfg.regimen == "pf_empresarial":
+        if cfg.factor_nomina_exenta not in ("0.47", "0.53"):
+            raise ErrorCierre(f"factor_nomina_exenta debe ser \"0.47\" o \"0.53\", no {cfg.factor_nomina_exenta!r}")
+        del_mes = {
+            "gastos_del_mes": impuestos.deducciones_pagadas(clasificados, anio, mes),
+            "nomina_del_mes": impuestos.nomina_deducible(clasificados, anio, mes, D(cfg.factor_nomina_exenta)),
+            "inversiones_del_mes": deduccion_inversiones(cfg.inversiones, anio, mes),
+        }
         return impuestos.isr_pf_actividad_empresarial(
             D(cfg.ingresos_acumulados_previos) + impuestos.ingresos_cobrados(clasificados, anio, mes),
-            D(cfg.deducciones_acumuladas_previas) + impuestos.deducciones_pagadas(clasificados, anio, mes),
+            D(cfg.deducciones_acumuladas_previas) + sum(del_mes.values(), CERO),
             mes,
             D(cfg.pagos_provisionales_previos),
             D(cfg.retenciones_isr_previas) + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
             D(cfg.perdidas_pendientes),
-        )
+            anio=anio,
+        ) | del_mes
     return impuestos.isr_pm_provisional(
         D(cfg.ingresos_acumulados_previos) + ingresos_facturados(clasificados, anio, mes),
         D(cfg.coeficiente_utilidad),
@@ -249,7 +262,17 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
 
     iva = impuestos.calcular_iva(clasificados, anio, mes, max(a_favor, CERO))
     isr = _isr(cfg, clasificados, anio, mes)
-    diot = generar_diot(clasificados, anio, mes, cfg.tipos_operacion_diot)
+    if iva.proporcion_acreditamiento is not None:
+        avisos.append(f"Hubo ingresos exentos: el IVA acreditable se multiplicó por la proporción "
+                      f"{iva.proporcion_acreditamiento}. Se aplicó a todos los gastos; revisa si alguno es exclusivo de "
+                      "actos gravados o exentos, o si hay ingresos que excluye el art. 5-C LIVA")
+    if cfg.regimen == "pf_empresarial":
+        if aviso := impuestos.aviso_tarifa(anio):
+            avisos.append(aviso)
+        avisos += [f"Compra de activo {k.cfdi.uuid} de {k.contraparte_rfc} (uso {k.cfdi.uso_cfdi}) sin registrar en "
+                   "'inversiones': no se está deduciendo en ISR"
+                   for k in facturas_sin_registrar(clasificados, anio, mes, cfg.inversiones)]
+    diot = generar_diot(clasificados, anio, mes, cfg.tipos_operacion_diot, iva.proporcion_acreditamiento)
     polizas = generar_polizas(del_mes, por_proveedor)
     descuadres = [p for p in polizas if p.diferencia != 0]
     agregar_manuales(polizas, cfg.polizas_manuales, vigente, anio, mes)
