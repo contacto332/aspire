@@ -82,7 +82,7 @@ Sin `openpyxl` la herramienta genera un CSV por hoja. La diferencia de la balanz
 | PPD con forma de pago distinta de 99 | Factura mal emitida: el contador decide si se pide sustitución |
 | PUE con forma de pago 99 | Factura: confirma con el banco que se pagó en el mes; la herramienta la toma como pagada. Nota de crédito: con forma 99 no reduce el IVA del mes |
 | No deducible (efectivo, uso del CFDI) | Ya está excluido; repórtalo con proveedor e importe |
-| PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento. El saldo de la alerta no descuenta notas de crédito ni anticipos: para el saldo real usa la cuenta de proveedores o clientes |
+| PPD sin complemento | Compara con el banco. Si ya se pagó, hay que pedir o emitir el complemento. El saldo ya descuenta notas de crédito y anticipos aplicados (columna `notas_credito` de PPD_pendientes). Si una nota devolvió dinero de una factura pagada en parte, el saldo real es mayor: revísala con el banco |
 | REP mal emitido: fechas de pago distintas | Todo se registra en el mes del primer pago. Pide un REP por fecha y pregunta si se cierra sin él |
 | REP con IVA … debería ser … | La herramienta usa el IVA que trae el REP, aunque esté mal. Pide la corrección y reporta la diferencia |
 | REP: base + impuestos no cuadra | Busca documentos no objeto de impuesto, retenciones o moneda extranjera; si no lo explican, pide la corrección |
