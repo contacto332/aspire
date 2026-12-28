@@ -32,14 +32,16 @@ def _imp(iva: Decimal, base: Decimal, ret_isr=Decimal(0), ret_iva=Decimal(0), ta
 def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: str, subtotal: str,
                 metodo="PUE", forma="03", uso="G03", tasa="0.16", ret_isr="0", ret_iva="0",
                 nombre_emisor="EMISOR", nombre_receptor="RECEPTOR", folio="1", moneda="MXN",
-                tipo_cambio="1", relacionado: str | None = None, ieps="0") -> tuple[str, bytes]:
+                tipo_cambio="1", relacionado: str | None = None, ieps="0", descripcion="Servicio",
+                tipo_relacion="01") -> tuple[str, bytes]:
     sub = Decimal(subtotal)
     imp_ieps = Decimal(ieps)
     iva = (sub * Decimal(tasa)).quantize(Decimal("0.01"))
     r_isr, r_iva = Decimal(ret_isr), Decimal(ret_iva)
     total = sub + iva + imp_ieps - r_isr - r_iva
     u = _u(semilla)
-    rel = (f'<cfdi:CfdiRelacionados TipoRelacion="01"><cfdi:CfdiRelacionado UUID="{relacionado}"/></cfdi:CfdiRelacionados>'
+    rel = (f'<cfdi:CfdiRelacionados TipoRelacion="{tipo_relacion}"><cfdi:CfdiRelacionado UUID="{relacionado}"/>'
+           f'</cfdi:CfdiRelacionados>'
            if relacionado else "")
     tc = f' TipoCambio="{tipo_cambio}"' if moneda != "MXN" else ""
     xml = (f'<?xml version="1.0" encoding="UTF-8"?><cfdi:Comprobante {NS} Version="4.0" Serie="A" Folio="{folio}" '
@@ -49,7 +51,7 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
            f'<cfdi:Receptor Rfc="{receptor}" Nombre="{nombre_receptor}" DomicilioFiscalReceptor="64000" '
            f'RegimenFiscalReceptor="601" UsoCFDI="{uso}"/>'
            f'<cfdi:Conceptos><cfdi:Concepto ClaveProdServ="84111506" Cantidad="1" ClaveUnidad="E48" '
-           f'Descripcion="Servicio" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="02"/></cfdi:Conceptos>'
+           f'Descripcion="{descripcion}" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="02"/></cfdi:Conceptos>'
            f'{_imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}", imp_ieps)}'
            f'<cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')
@@ -57,9 +59,19 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
 
 
 def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: str, monto: str,
-         base16: str, iva16: str, saldo_anterior: str | None = None) -> tuple[str, bytes]:
+         base16: str, iva16: str, saldo_anterior: str | None = None,
+         fecha_segundo_pago: str | None = None) -> tuple[str, bytes]:
+    """``fecha_segundo_pago`` agrega otro nodo Pago igual con esa fecha (REP mal emitido)."""
     u = _u(semilla)
     ant = Decimal(saldo_anterior or monto)
+    doc = (f'<pago20:DoctoRelacionado IdDocumento="{uuid_factura}" MonedaDR="MXN" EquivalenciaDR="1" '
+           f'NumParcialidad="1" ImpSaldoAnt="{ant:.2f}" ImpPagado="{monto}" '
+           f'ImpSaldoInsoluto="{ant - Decimal(monto):.2f}" ObjetoImpDR="02"/>')
+    nodos = "".join(
+        f'<pago20:Pago FechaPago="{f}" FormaDePagoP="03" MonedaP="MXN" TipoCambioP="1" Monto="{monto}">{doc}'
+        f'</pago20:Pago>'
+        for f in [fecha] + ([fecha_segundo_pago] if fecha_segundo_pago else [])
+    )
     xml = (f'<?xml version="1.0" encoding="UTF-8"?><cfdi:Comprobante {NS} '
            f'xmlns:pago20="http://www.sat.gob.mx/Pagos20" Version="4.0" Serie="P" Folio="1" Fecha="{fecha}" '
            f'SubTotal="0" Moneda="XXX" Total="0" TipoDeComprobante="P" Exportacion="01" LugarExpedicion="64000">'
@@ -71,11 +83,7 @@ def pago(*, semilla: str, fecha: str, emisor: str, receptor: str, uuid_factura: 
            f'<cfdi:Complemento><pago20:Pagos Version="2.0">'
            f'<pago20:Totales TotalTrasladosBaseIVA16="{base16}" TotalTrasladosImpuestoIVA16="{iva16}" '
            f'MontoTotalPagos="{monto}"/>'
-           f'<pago20:Pago FechaPago="{fecha}" FormaDePagoP="03" MonedaP="MXN" TipoCambioP="1" Monto="{monto}">'
-           f'<pago20:DoctoRelacionado IdDocumento="{uuid_factura}" MonedaDR="MXN" EquivalenciaDR="1" '
-           f'NumParcialidad="1" ImpSaldoAnt="{ant:.2f}" ImpPagado="{monto}" '
-           f'ImpSaldoInsoluto="{ant - Decimal(monto):.2f}" ObjetoImpDR="02"/>'
-           f'</pago20:Pago></pago20:Pagos>'
+           f'{nodos}</pago20:Pagos>'
            f'<tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')
     return u, xml.encode("utf-8")

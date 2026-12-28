@@ -167,7 +167,25 @@ class CFDI:
     nomina: Nomina | None = None
     conceptos: list[dict[str, str]] = field(default_factory=list)
     relacionados: list[str] = field(default_factory=list)
+    # (TipoRelacion, UUID) de cada CfdiRelacionado, p. ej. ("07", "...") para aplicación de anticipo.
+    relaciones: list[tuple[str, str]] = field(default_factory=list)
     archivo: str = ""
+
+    @property
+    def es_anticipo(self) -> bool:
+        """Factura de anticipo según la guía de llenado del Anexo 20 (apéndice 6).
+
+        El SAT pide un solo concepto con ClaveProdServ 84111506 y descripción "Anticipo del
+        bien o servicio". La clave sola no basta: 84111506 ("Servicios de facturación") también
+        se usa en otros comprobantes, así que se exige que la descripción diga "anticipo".
+        """
+        return self.tipo == "I" and bool(self.conceptos) and all(
+            x.get("clave_prod_serv") == "84111506" and "anticip" in x.get("descripcion", "").lower()
+            for x in self.conceptos
+        )
+
+    def relacionados_tipo(self, tipo_relacion: str) -> list[str]:
+        return [u for t, u in self.relaciones if t == tipo_relacion]
 
     # --- Conversión a moneda nacional -------------------------------------------------
     @property
@@ -315,11 +333,15 @@ def leer_cfdi(origen: str | Path | bytes) -> CFDI:
     timbre = _descendiente(raiz, "TimbreFiscalDigital")
     traslados, retenciones = _leer_impuestos(raiz)
     pagos, pagos_totales = _leer_pagos(raiz)
-    relacionados = [
-        r.get("UUID", "").upper()
+    # CFDI 4.0 admite varios nodos CfdiRelacionados, cada uno con su TipoRelacion:
+    #   <cfdi:CfdiRelacionados TipoRelacion="07"><cfdi:CfdiRelacionado UUID="..."/></cfdi:CfdiRelacionados>
+    # En 3.3 sólo hay uno; el atributo va en el mismo lugar.
+    relaciones = [
+        (rel.get("TipoRelacion", ""), r.get("UUID", "").upper())
         for rel in _hijos(raiz, "CfdiRelacionados")
         for r in _hijos(rel, "CfdiRelacionado")
     ]
+    relacionados = [u for _, u in relaciones]
     conceptos = [
         {
             "clave_prod_serv": c.get("ClaveProdServ", ""),
@@ -359,6 +381,7 @@ def leer_cfdi(origen: str | Path | bytes) -> CFDI:
         nomina=_leer_nomina(raiz),
         conceptos=conceptos,
         relacionados=relacionados,
+        relaciones=relaciones,
         archivo=archivo,
     )
 

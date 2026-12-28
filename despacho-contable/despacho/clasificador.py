@@ -47,6 +47,16 @@ class Clasificado:
     # Sólo para complementos de pago recibidos: parte del pago (0 a 1) que liquida facturas
     # no deducibles. Su IVA no es acreditable aunque el complemento en sí no tenga defectos.
     fraccion_no_deducible: Decimal = Decimal("0")
+    # Sólo notas de crédito: si disminuyen el IVA (y el ISR en flujo) del mes. Ver
+    # ``_regla_notas_credito``.
+    afecta_flujo: bool = True
+    # Sólo facturas recibidas que aplican un anticipo (TipoRelacion 07): valor antes de
+    # impuestos e IVA del anticipo aplicado, tomados de la nota de crédito con forma 30.
+    anticipo_aplicado_base: Decimal = Decimal("0")
+    anticipo_aplicado_iva: Decimal = Decimal("0")
+    # Sólo notas de crédito recibidas con forma 30 cuya aplicación ya quedó en el asiento de
+    # la factura final: no generan póliza propia.
+    aplicacion_en_factura: bool = False
 
 
 def categorizar(c: CFDI, rfc: str) -> Clasificado:
@@ -127,8 +137,138 @@ def clasificar(
         resultado.append(k)
 
     _propagar_deducibilidad_a_pagos(resultado)
+    alertas.extend(_regla_notas_credito(resultado))
+    alertas.extend(_aplicar_anticipos_proveedores(resultado))
+    alertas.extend(_revisar_reps(resultado))
     alertas.extend(_ppd_sin_complemento(resultado))
     return resultado, alertas
+
+
+FORMA_APLICACION_ANTICIPO = "30"
+FORMA_POR_DEFINIR = "99"
+TOLERANCIA_REP = Decimal("1.00")
+
+
+def _regla_notas_credito(clasificados: list[Clasificado]) -> list[Alerta]:
+    """Decide si cada nota de crédito disminuye el IVA (y el ISR en flujo) del mes.
+
+    Criterio del despacho:
+      - Forma 99 (por definir): no; sólo disminuye el saldo de la factura relacionada.
+      - Forma 30 (aplicación de anticipos): sí si la factura relacionada es PUE, porque esa
+        factura ya se tomó completa en el mes y el IVA del anticipo se tomó cuando se pagó;
+        sin la nota se contaría dos veces. No si es PPD: el REP sólo ampara el saldo neto.
+      - Cualquier otra forma de pago: sí.
+    Si la factura relacionada no está en el lote, una forma 30 se trata como "no" (no reduce
+    IVA ni deducciones: es la opción conservadora) y se deja una alerta para revisarla.
+    """
+    alertas: list[Alerta] = []
+    facturas = {k.cfdi.uuid: k.cfdi for k in clasificados if k.cfdi.tipo == "I"}
+    for k in clasificados:
+        if k.categoria not in (NC_EMITIDA, NC_RECIBIDA):
+            continue
+        c = k.cfdi
+        if c.forma_pago == FORMA_POR_DEFINIR:
+            k.afecta_flujo = False
+        elif c.forma_pago == FORMA_APLICACION_ANTICIPO:
+            relacionadas = [facturas[u] for u in c.relacionados if u in facturas]
+            # Si la nota se relacionó con la factura del anticipo, lo que decide es la
+            # factura final que a su vez se relaciona (07) con ese anticipo.
+            finales = [f for f in relacionadas if not f.es_anticipo]
+            for a in (f for f in relacionadas if f.es_anticipo):
+                finales += [f for f in facturas.values() if a.uuid in f.relacionados_tipo("07")]
+            if not finales:
+                k.afecta_flujo = False
+                alertas.append(Alerta("advertencia", c.uuid, k.contraparte_rfc,
+                                      "Nota de crédito por aplicación de anticipo: la factura relacionada no "
+                                      "está en el lote; no se resta IVA hasta revisarla"))
+            else:
+                k.afecta_flujo = finales[0].metodo_pago != "PPD"
+    return alertas
+
+
+def _aplicar_anticipos_proveedores(clasificados: list[Clasificado]) -> list[Alerta]:
+    """Liga la nota de crédito de aplicación de anticipo (forma 30) con la factura final.
+
+    Mecánica acordada con el despacho (opción A): el asiento de la factura final ya abona
+    el anticipo (valor antes de impuestos) y sólo lleva como IVA el de la factura menos el
+    del anticipo, que se acreditó cuando se pagó. Por eso la nota de crédito no genera
+    póliza propia. Ejemplo: anticipo 10,000 + 1,600; factura final 50,000 + 8,000 PPD:
+      cargo gasto 50,000 / cargo IVA pendiente 6,400 / abono anticipo 10,000 /
+      abono proveedores 46,400.
+    """
+    alertas: list[Alerta] = []
+    gastos = {k.cfdi.uuid: k for k in clasificados if k.categoria == GASTO}
+    for k in clasificados:
+        c = k.cfdi
+        if k.categoria != NC_RECIBIDA or c.forma_pago != FORMA_APLICACION_ANTICIPO:
+            continue
+        destino = None
+        for u in c.relacionados:
+            g = gastos.get(u)
+            if g is None:
+                continue
+            # Si la nota se relacionó con la factura del anticipo, el destino es la factura
+            # final que a su vez se relaciona (07) con ese anticipo.
+            destino = (next((x for x in gastos.values() if u in x.cfdi.relacionados_tipo("07")), None)
+                       if g.cfdi.es_anticipo else g)
+            if destino is not None:
+                break
+        if destino is None:
+            continue
+        destino.anticipo_aplicado_base += c.subtotal_neto_mxn
+        destino.anticipo_aplicado_iva += c.iva_trasladado()
+        k.aplicacion_en_factura = True
+
+    for k in gastos.values():
+        if k.cfdi.relacionados_tipo("07") and not k.anticipo_aplicado_base:
+            alertas.append(Alerta("advertencia", k.cfdi.uuid, k.contraparte_rfc,
+                                  "Factura con anticipo (relación 07) sin la nota de crédito de aplicación "
+                                  "(forma 30) en el lote: se registró completa, sin abonar el anticipo"))
+    return alertas
+
+
+def _revisar_reps(clasificados: list[Clasificado]) -> list[Alerta]:
+    """Revisa que cada REP sea coherente consigo mismo.
+
+    1. Una sola fecha de pago: si un REP trae varios nodos Pago, todos deben llevar la misma
+       FechaPago. Si no, el REP está mal emitido y no se reparte entre meses.
+    2. Impuestos contra lo pagado, con el nodo Totales de Pagos 2.0:
+         <pago20:Totales TotalTrasladosBaseIVA16="10000.00" TotalTrasladosImpuestoIVA16="1600.00"
+                         MontoTotalPagos="11600.00"/>
+       El IVA debe ser la tasa sobre la base, y base + IVA - retenciones debe dar el monto
+       pagado. Se tolera $1 por redondeos por documento. Los pagos de facturas no objeto de
+       impuesto no traen base; si no hay ninguna base no hay nada que comparar.
+    """
+    alertas: list[Alerta] = []
+    for k in clasificados:
+        if k.categoria not in (COBRO, PAGO):
+            continue
+        c = k.cfdi
+        fechas = {p.fecha.date() for p in c.pagos if p.fecha}
+        if len(fechas) > 1:
+            alertas.append(Alerta("error", c.uuid, k.contraparte_rfc,
+                                  "REP mal emitido: trae fechas de pago distintas "
+                                  f"({', '.join(sorted(f.isoformat() for f in fechas))})"))
+        t = c.pagos_totales
+        for tasa, sufijo in ((Decimal("0.16"), "16"), (Decimal("0.08"), "8")):
+            base = t.get(f"TotalTrasladosBaseIVA{sufijo}", CERO)
+            iva = t.get(f"TotalTrasladosImpuestoIVA{sufijo}", CERO)
+            if base and abs(base * tasa - iva) > TOLERANCIA_REP:
+                alertas.append(Alerta("error", c.uuid, k.contraparte_rfc,
+                                      f"REP con IVA {sufijo}% de {iva} sobre base {base}: "
+                                      f"debería ser {(base * tasa).quantize(Decimal('0.01'))}"))
+        bases = sum((t.get(x, CERO) for x in ("TotalTrasladosBaseIVA16", "TotalTrasladosBaseIVA8",
+                                                "TotalTrasladosBaseIVA0", "TotalTrasladosBaseIVAExento")), CERO)
+        monto = t.get("MontoTotalPagos", CERO)
+        if bases and monto:
+            esperado = (bases + t.get("TotalTrasladosImpuestoIVA16", CERO)
+                        + t.get("TotalTrasladosImpuestoIVA8", CERO) - t.get("TotalRetencionesIVA", CERO)
+                        - t.get("TotalRetencionesISR", CERO) - t.get("TotalRetencionesIEPS", CERO))
+            if abs(esperado - monto) > TOLERANCIA_REP:
+                alertas.append(Alerta("advertencia", c.uuid, k.contraparte_rfc,
+                                      f"REP: base + impuestos ({esperado.quantize(Decimal('0.01'))}) no cuadra "
+                                      f"con el monto pagado ({monto}); revisar impuestos o documentos no objeto"))
+    return alertas
 
 
 def _propagar_deducibilidad_a_pagos(clasificados: list[Clasificado]) -> None:
