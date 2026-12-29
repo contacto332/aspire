@@ -1,10 +1,14 @@
+import contextlib
 import csv
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from despacho.catalogo import ErrorCierre, catalogo_vigente
 from despacho.cierre import ConfigCliente, cierre_mensual
+from despacho.cli import main
 from despacho.importar_catalogo import (
     asignar_claves, importar, leer_catalogo_excel, naturaleza_por_agrupador, normalizar_agrupador,
 )
@@ -28,6 +32,7 @@ CATALOGO = [
     ["1150-002-000", "CLIENTE ACME", "1150-000-000", "105.01"],
     ["1180-001-000", "IVA A FAVOR", "1180-000-000", "113.01"],
     ["1180-002-000", "ISR A FAVOR", "1180-000-000", "113.02"],
+    ["1180-003-000", "IVA RETENIDO POR CLIENTES", "1180-000-000", "113.01"],
     ["1200-001-000", "IVA ACREDITABLE PAGADO", "1200-000-000", "118.01"],
     ["1201-001-000", "IVA POR ACREDITAR", "1201-000-000", "119.01"],
     ["1360-001-000", "DEPRECIACION EQUIPO DE TRANSPORTE", "1360-000-000", "171.03"],
@@ -35,6 +40,7 @@ CATALOGO = [
     ["2110-001-000", "PAPELERIA DEL NORTE", "2110-000-000", "201.01"],
     ["2110-002-000", "PROVEEDORES DIVERSOS", "2110-000-000", "201.01"],
     ["2120-001-000", "ROSARIO HIDALGO", "2120-000-000", "205.01"],
+    ["2120-002-000", "ACREEDORES DIVERSOS", "2120-000-000", "205.01"],
     ["2140-001-000", "IVA POR PAGAR", "2140-000-000", "213.01"],
     ["2150-001-000", "RETENCIONES ISR POR SUELDOS Y SALARIOS", "2150-000-000", "216.01"],
     ["2150-003-000", "RETENCIONES ISR 10% HONORARIOS", "2150-000-000", "216.04"],
@@ -54,6 +60,10 @@ CATALOGO = [
     ["6100-084-000", "OTROS GASTOS GENERALES", "6100-000-000", "601.84"],
     ["6100-085-000", "CASETAS", "6100-000-000", "601.84"],
 ]
+
+
+# Lo que el contador decide para el catálogo de prueba: el banco principal y lo que no aplica.
+LISTO = {"bancos": "1120-001-000", "ieps_trasladado": "-", "anticipo_proveedores": "-", "anticipo_clientes": "-"}
 
 
 class Catalogo(unittest.TestCase):
@@ -83,8 +93,26 @@ class LecturaTests(Catalogo):
                          ["216.10", "216.10", "102.01", "102", "100", ""])
 
     def test_naturaleza_por_agrupador(self):
-        self.assertEqual([naturaleza_por_agrupador(a) for a in ("102.01", "171.03", "201.01", "402.01", "601.84")],
-                         ["D", "A", "A", "D", "D"])
+        self.assertEqual([naturaleza_por_agrupador(a)
+                          for a in ("102.01", "171.03", "201.01", "304.01", "304.02", "402.01", "601.84")],
+                         ["D", "A", "A", "A", "D", "D", "D"])
+
+    def test_csv_de_excel_en_windows_1252(self):
+        ruta = self.dir / "ansi.csv"
+        ruta.write_bytes("Num cuenta,Nombre,Agrupador SAT\n1360-001-000,DEPRECIACIÓN,171.03\n".encode("cp1252"))
+        (c,), _ = leer_catalogo_excel(ruta)
+        self.assertEqual(c.nombre, "DEPRECIACIÓN")
+
+    def test_numeros_con_punto(self):
+        filas = [["1120.000.000", "BANCOS", "", "102"], ["1120.001.000", "SANTANDER", "", "102.01"]]
+        cuentas, _ = leer_catalogo_excel(self.csv(filas))
+        self.assertEqual([c.detalle for c in cuentas], [False, True])
+
+    def test_archivo_inexistente_o_no_soportado(self):
+        for nombre in ("no_existe.xlsx", "catalogo.txt"):
+            (self.dir / "catalogo.txt").write_text("x", encoding="utf-8")
+            with self.subTest(nombre=nombre), self.assertRaises(ErrorCierre):
+                leer_catalogo_excel(self.dir / nombre)
 
     def test_detalle_y_acumulativas(self):
         cuentas, problemas = leer_catalogo_excel(self.csv())
@@ -147,9 +175,17 @@ class AsignacionTests(Catalogo):
 
     def test_lo_dudoso_queda_sin_asignar(self):
         a = self.asignadas()
-        # Dos bancos; la única cuenta 205.01 es una persona; y el 113.01 del cliente es su IVA a favor.
+        # Dos bancos: no se elige. Los nombres separan el IVA a favor del retenido (los dos 113.01) y
+        # la cuenta general de acreedores de la de una persona.
         self.assertEqual((a["bancos"], a["acreedores"], a["iva_retenido_clientes"], a["iva_a_favor"]),
-                         (None, None, None, "1180-001-000"))
+                         (None, "2120-002-000", "1180-003-000", "1180-001-000"))
+
+    def test_ninguna_parece_la_general(self):
+        filas = [f for f in CATALOGO if f[0] != "2120-002-000"]
+        cuentas, _ = leer_catalogo_excel(self.csv(filas))
+        (a,) = [a for a in asignar_claves(cuentas) if a.clave == "acreedores"]
+        self.assertEqual((a.numero, a.candidatos), (None, ["2120-001-000 ROSARIO HIDALGO"]))
+        self.assertIn("ninguna parece", a.motivo)
 
     def test_manuales_mandan_y_se_reservan(self):
         a = self.asignadas({"bancos": "1120-002-000", "gastos_generales": "6100-085-000"})
@@ -176,9 +212,7 @@ class ImportarTests(Catalogo):
         return importar(self.csv(), destino, manuales), destino
 
     def test_json_listo_para_el_cierre(self):
-        reporte, destino = self.importar({"bancos": "1120-001-000", "acreedores": "2120-001-000",
-                                          "iva_retenido_clientes": "1180-002-000",
-                                          "isr_retenido_clientes": "1150-002-000"})
+        reporte, destino = self.importar(LISTO)
         self.assertTrue(reporte["listo_para_cierre"])
         cat = catalogo_vigente(destino)
         self.assertEqual(cat.cuentas["bancos"][:3], ("1120-001-000", "BANCO SANTANDER", "102.01"))
@@ -186,6 +220,39 @@ class ImportarTests(Catalogo):
         self.assertIn("6100-029-000", cat.cuentas)
         self.assertNotIn("1120-000-000", cat.cuentas)
         self.assertEqual(cat.resolver("1120-001-000"), "bancos")
+
+    def test_sin_asignar_no_esta_listo(self):
+        reporte, _ = self.importar({"bancos": "1120-001-000"})
+        self.assertEqual((reporte["json_valido"], reporte["listo_para_cierre"]), (True, False))
+        self.assertEqual(sorted(reporte["sin_asignar"]), ["anticipo_clientes", "anticipo_proveedores", "ieps_trasladado"])
+
+    def test_reimportar_conserva_asignaciones(self):
+        self.importar(LISTO)
+        reporte, destino = self.importar()
+        self.assertTrue(reporte["listo_para_cierre"])
+        self.assertEqual(reporte["asignadas"]["bancos"], "1120-001-000")
+        self.assertEqual(catalogo_vigente(destino).cuentas["bancos"][0], "1120-001-000")
+
+    def test_reimportar_no_borra_cambios(self):
+        _, destino = self.importar(LISTO)
+        datos = json.loads(destino.read_text(encoding="utf-8"))
+        datos["_cambios"] = [{"desde": "2026-12", "clave": "bancos", "cuenta": ["1120-002-000", "BBVA", "102.01", "D"]}]
+        destino.write_text(json.dumps(datos), encoding="utf-8")
+        with self.assertRaises(ErrorCierre):
+            self.importar()
+        importar(self.csv(), destino, forzar=True)
+        self.assertNotIn("_cambios", json.loads(destino.read_text(encoding="utf-8")))
+
+    def test_cli(self):
+        csv_ = self.csv()
+        salida = self.dir / "c.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            pendiente = main(["importar-catalogo", str(csv_), "--salida", str(salida)])
+            listo = main(["importar-catalogo", str(csv_), "--salida", str(salida),
+                          *[f"--asignar={k}={v}" for k, v in LISTO.items()]])
+        self.assertEqual((pendiente, listo), (3, 0))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["importar-catalogo", str(csv_), "--salida", str(salida), "--asignar", "bancos"]), 1)
 
     def test_choque_con_la_cuenta_generica(self):
         filas = [["113-01", "IVA a favor", "", "113.01"]]
@@ -202,9 +269,7 @@ class CierreConCatalogoTests(Base):
             w.writerow(ENCABEZADOS)
             w.writerows(CATALOGO)
         destino = self.dir / "catalogo.json"
-        reporte = importar(ruta, destino, {"bancos": "1120-001-000", "acreedores": "2120-001-000",
-                                           "iva_retenido_clientes": "1180-002-000",
-                                           "isr_retenido_clientes": "1150-002-000"})
+        reporte = importar(ruta, destino, LISTO)
         self.assertTrue(reporte["listo_para_cierre"], reporte["problemas"])
         # cuentas_por_proveedor acepta el número del cliente directamente.
         cfg = ConfigCliente(rfc=CLIENTE, carpeta_xml=str(self.dir / "xml"), catalogo=str(destino),

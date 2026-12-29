@@ -35,7 +35,7 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 | `catalogo` | JSON que genera `despacho importar-catalogo <Excel del cliente> --salida <json>`. Ver abajo |
 
 **Catálogo del cliente.** Si el cliente tiene catálogo en Excel, conviértelo una vez con `importar-catalogo` y pon el JSON en `catalogo`. Revisa el reporte antes del primer cierre:
-- cada clave de `sin_asignar` se liga con `--asignar clave=NUMERO`, eligiendo de sus `candidatos` con el contador (por ejemplo, la cuenta de banco principal);
+- cada clave de `sin_asignar` se liga con `--asignar clave=NUMERO`, eligiendo de sus `candidatos` con el contador (por ejemplo, la cuenta de banco principal), o se marca con `--asignar clave=-` si no aplica al cliente;
 - `listo_para_cierre` debe quedar en `true`; si no, `problemas` dice qué cuenta agregar al catálogo del cliente;
 - en `cuentas_por_proveedor` usa el número del cliente (`6100-029-000`).
 

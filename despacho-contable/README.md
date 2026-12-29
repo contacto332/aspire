@@ -224,15 +224,18 @@ despacho importar-catalogo "catalogo cliente.xlsx" --salida clientes/EKU9003173C
   - el agrupador que Excel guarda como número (`216.1` pasa a `216.10`);
   - las cuentas acumulativas se reconocen por el número (`1120-000-000` agrupa a `1120-001-000`) y no por la columna "Cuenta Padre", que suele venir mal;
   - sin columna de naturaleza, se toma del agrupador, con las complementarias del Anexo 24 (depreciación acumulada, estimaciones).
-- **Ligado de cuentas:** cada cuenta que usa la herramienta (bancos, IVA acreditable, proveedores, gastos generales...) se liga a una cuenta de detalle del cliente por su agrupador y su nombre. Cuando hay varias posibles (varios bancos, una subcuenta por proveedor) o ninguna, no adivina: el reporte la deja en `sin_asignar` con las candidatas y el comando termina con código 3. Elige con `--asignar`, que se puede repetir:
+- **Ligado de cuentas:** cada cuenta que usa la herramienta (bancos, IVA acreditable, proveedores, gastos generales...) se liga a una cuenta de detalle del cliente por su agrupador y su nombre. Cuando hay varias posibles (varios bancos, una subcuenta por proveedor) o ninguna, no adivina: el reporte la deja en `sin_asignar` con las candidatas y el comando termina con código 3. Elige con `--asignar`, que se puede repetir; con `-` la clave no aplica al cliente (sin IEPS, sin anticipos):
 
   ```bash
   despacho importar-catalogo catalogo.xlsx --salida catalogo.json \
-      --asignar bancos=1120-001-000 --asignar proveedores=2110-002-000
+      --asignar bancos=1120-001-000 --asignar proveedores=2110-002-000 --asignar ieps_trasladado=-
   ```
 
+  Las asignaciones quedan guardadas en el JSON (`_importado`): al reimportar el Excel, por ejemplo cuando el cliente abre otra cuenta, se reutilizan. Si una ya no existe en el Excel, el reporte lo dice.
+- **Reimportar:** si el JSON de `--salida` tiene `_cambios` o cuentas que el Excel no trae (capturadas a mano), el comando se detiene para no borrarlas. Escribe en otro archivo y combínalos, o usa `--forzar`.
+
 - **Resto del catálogo:** las demás cuentas de detalle quedan en el JSON con su número como clave, para usarlas en `cuentas_por_proveedor`.
-- **Revisión:** el JSON se valida con el mismo cargador del cierre. Si `listo_para_cierre` es `false`, `problemas` dice qué falta. Por ejemplo, el cliente no tiene cuenta para el IVA que le retienen sus clientes y su número genérico ya lo ocupa otra cuenta: agrégala al catálogo y asígnala.
+- **Revisión:** el JSON se valida con el mismo cargador del cierre (`json_valido`). `listo_para_cierre` es `true` sólo si además cada clave tiene cuenta del cliente o se marcó como no aplica; si no, `sin_asignar` y `problemas` dicen qué falta. Lee también el aviso de cuentas de orden, cuya naturaleza se deduce. Por ejemplo, el cliente no tiene cuenta para el IVA que le retienen sus clientes y su número genérico ya lo ocupa otra cuenta: agrégala al catálogo y asígnala.
 - **Contabilidad electrónica:** el XML de catálogo arma el nivel 1 con el primer segmento del número. En catálogos con mayor de cuatro dígitos (`1120-...`), revisa los niveles antes de enviarlo al SAT.
 
 ## Notas de crédito, anticipos y REP

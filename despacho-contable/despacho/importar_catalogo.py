@@ -52,6 +52,12 @@ class Asignacion:
     numero: str | None
     motivo: str
     candidatos: list[str] = field(default_factory=list)
+    no_aplica: bool = False
+
+
+# ``--asignar clave=-``: la clave no aplica al cliente (sin IEPS, sin anticipos...). Se queda con la
+# cuenta genérica, que sólo aparece en la balanza si algún CFDI la llega a usar.
+NO_APLICA = "-"
 
 
 # Clave -> (agrupadores del Anexo 24 en orden de preferencia, palabras que la distinguen en el nombre,
@@ -89,7 +95,9 @@ _REGLAS: dict[str, tuple[tuple[str, ...], tuple[str, ...], bool]] = {
 }
 
 # Agrupadores de mayor cuya naturaleza no es la de su rubro (Anexo 24, código agrupador del SAT).
-_ACREEDORAS_EN_ACTIVO = {"108", "171", "172", "183"}
+_ACREEDORAS_EN_ACTIVO = {"108", "116", "171", "172", "183"}
+# Pérdidas de ejercicios anteriores y del ejercicio: deudoras dentro del capital (rubro 3).
+_DEUDORAS_EN_CAPITAL = {"304.02", "305.02"}
 _DEUDORAS_EN_INGRESOS = {"402"}
 _ACREEDORAS_EN_COSTOS = {"503"}
 _ACREEDORAS_EN_RESULTADO_INTEGRAL = {"702", "704"}
@@ -97,6 +105,9 @@ _ACREEDORAS_EN_RESULTADO_INTEGRAL = {"702", "704"}
 # Agrupadores de respaldo que sólo valen si el nombre lo confirma: 216.03 es ISR retenido por
 # arrendamiento en el Anexo 24; se usa para honorarios sólo si la cuenta dice "honorarios".
 _SOLO_CON_PALABRA = {"isr_retenido_terceros": {"216.03"}}
+
+# Clave del JSON con los datos de la importación (asignaciones a mano); el cargador del cierre la ignora.
+_METADATOS = "_importado"
 
 _GENERALES = {"clientes", "proveedores", "acreedores", "anticipo_proveedores", "anticipo_clientes"}
 _RUBROS = {"100", "200", "300", "400", "500", "600", "700", "800"}
@@ -130,6 +141,8 @@ def naturaleza_por_agrupador(agrupador: str) -> str:
     rubro = mayor[:1]
     if rubro == "1":
         return "A" if mayor in _ACREEDORAS_EN_ACTIVO else "D"
+    if agrupador in _DEUDORAS_EN_CAPITAL:
+        return "D"
     if rubro in ("2", "3"):
         return "A"
     if rubro == "4":
@@ -151,10 +164,21 @@ def _naturaleza(valor: object) -> str | None:
 
 
 def _filas(ruta: Path) -> list[list[object]]:
+    if not ruta.is_file():
+        raise ErrorCierre(f"No existe el archivo {ruta}")
     sufijo = ruta.suffix.lower()
     if sufijo == ".csv":
-        with ruta.open(encoding="utf-8-sig", newline="") as f:
-            return [list(r) for r in csv.reader(f)]
+        # Excel guarda "CSV (delimitado por comas)" en Windows-1252 y "CSV UTF-8" en UTF-8: se prueban
+        # los dos para que los acentos de los nombres (DEPRECIACIÓN) no detengan la lectura.
+        for codificacion in ("utf-8-sig", "cp1252"):
+            try:
+                with ruta.open(encoding=codificacion, newline="") as f:
+                    return [list(r) for r in csv.reader(f)]
+            except UnicodeDecodeError:
+                continue
+        raise ErrorCierre(f"{ruta.name}: no pude leer el texto; guárdalo desde Excel como 'CSV UTF-8'")
+    if sufijo not in (".xls", ".xlsx", ".xlsm"):
+        raise ErrorCierre(f"{ruta.name}: formato no soportado; usa .xlsx, .xls o .csv")
     if sufijo == ".xls":
         try:
             import xlrd  # type: ignore[import-untyped]
@@ -167,7 +191,11 @@ def _filas(ruta: Path) -> list[list[object]]:
     except ImportError as e:
         raise ErrorCierre(f"{ruta.name}: para leer .xlsx instala openpyxl (pip install openpyxl) o guárdalo como .csv") from e
     libro = load_workbook(ruta, read_only=True, data_only=True)
-    return [list(r) for r in libro.worksheets[0].iter_rows(values_only=True)]
+    try:
+        return [list(r) for r in libro.worksheets[0].iter_rows(values_only=True)]
+    finally:
+        # En modo de sólo lectura el archivo queda abierto (y bloqueado en Windows) hasta cerrarlo.
+        libro.close()
 
 
 def _columnas(filas: list[list[object]]) -> tuple[int, dict[str, int]]:
@@ -182,16 +210,27 @@ def _columnas(filas: list[list[object]]) -> tuple[int, dict[str, int]]:
                     break
         if {"numero", "nombre", "agrupador"} <= cols.keys():
             return i, cols
-    raise ErrorCierre("No encontré los encabezados del catálogo: se necesitan columnas de número de cuenta, "
-                      "nombre y agrupador SAT (por ejemplo 'Num cuenta', 'Nombre', 'Agrupador SAT')")
+    raise ErrorCierre("No encontré los encabezados del catálogo en las primeras 20 filas de la primera hoja: se "
+                      "necesitan columnas de número de cuenta, nombre y agrupador SAT (por ejemplo 'Num cuenta', "
+                      "'Nombre', 'Agrupador SAT')")
 
 
-def _prefijo(numero: str) -> str:
-    """Número sin los segmentos finales en cero: ``1120-000-000`` → ``1120``."""
-    partes = numero.split("-")
+def _prefijo(numero: str) -> tuple[str, ...]:
+    """Segmentos del número sin los finales en cero: ``1120-000-000`` → ``("1120",)``.
+
+    Acepta guion, punto o espacio como separador (``1120.001.000``).
+    """
+    partes = re.split(r"[-.\s]+", numero)
     while len(partes) > 1 and set(partes[-1]) == {"0"}:
         partes.pop()
-    return "-".join(partes)
+    return tuple(partes)
+
+
+def _texto_numero(valor: object) -> str:
+    # xlrd entrega toda celda numérica como float: 1120.0 es la cuenta 1120.
+    if isinstance(valor, float) and valor.is_integer():
+        valor = int(valor)
+    return str(valor or "").strip()
 
 
 def leer_catalogo_excel(ruta: str | Path) -> tuple[list[CuentaCliente], list[str]]:
@@ -206,7 +245,7 @@ def leer_catalogo_excel(ruta: str | Path) -> tuple[list[CuentaCliente], list[str
         def celda(campo: str, fila: list[object] = fila) -> object:
             j = cols.get(campo)
             return fila[j] if j is not None and j < len(fila) else None
-        numero = str(celda("numero") or "").strip()
+        numero = _texto_numero(celda("numero"))
         if not numero:
             continue
         nombre = " ".join(str(celda("nombre") or "").split())
@@ -223,11 +262,23 @@ def leer_catalogo_excel(ruta: str | Path) -> tuple[list[CuentaCliente], list[str
                                      natur is None))
     prefijos = [(_prefijo(c.numero), c) for c in cuentas]
     padres = {p for p, _ in prefijos}
+    # Sin separadores en los números (1120001000) no se ve qué cuenta cuelga de cuál: entonces el
+    # agrupador de mayor sin subcuenta (102 Bancos) indica la cuenta acumulativa.
+    sin_separadores = all(len(re.split(r"[-.\s]+", c.numero)) == 1 for c in cuentas)
     for p, c in prefijos:
         # Acumulativa: otra cuenta cuelga de su prefijo (p. ej. 1120 agrupa a 1120-001), o lleva el
         # agrupador de un rubro completo (100 Activo, 100.01 Activo a corto plazo...).
-        c.detalle = (not any(q != p and q.startswith(p + "-") for q in padres)
-                     and c.agrupador.split(".")[0] not in _RUBROS)
+        c.detalle = (not any(len(q) > len(p) and q[:len(p)] == p for q in padres)
+                     and c.agrupador.split(".")[0] not in _RUBROS
+                     and not (sin_separadores and "." not in c.agrupador))
+    # En cuentas de orden (rubro 8) el agrupador no dice si es la cuenta o su contra cuenta, así que la
+    # naturaleza deducida es una suposición: se reporta una sola vez, con las "contra" primero.
+    orden = sorted((c for c in cuentas if c.detalle and c.naturaleza_deducida and c.agrupador.startswith("8")),
+                   key=lambda c: "contra" not in _normal(c.nombre))
+    if orden:
+        ejemplos = "; ".join(f"{c.numero} {c.nombre}" for c in orden[:5])
+        problemas.append(f"{len(orden)} cuentas de orden sin naturaleza en el Excel se tomaron como deudoras; "
+                         f"confirma las contra cuentas, que suelen ser acreedoras (por ejemplo: {ejemplos})")
     return cuentas, problemas
 
 
@@ -239,18 +290,24 @@ def asignar_claves(cuentas: list[CuentaCliente], manuales: dict[str, str] | None
                           f"Claves: {', '.join(CATALOGO_BASE)}")
     por_numero = {c.numero: c for c in cuentas}
     for clave, numero in manuales.items():
+        if numero == NO_APLICA:
+            continue
         if numero not in por_numero:
             raise ErrorCierre(f"--asignar {clave}={numero}: esa cuenta no está en el catálogo")
         if not por_numero[numero].detalle:
             raise ErrorCierre(f"--asignar {clave}={numero}: es una cuenta acumulativa; elige una de detalle")
-    if repetidos := sorted({n for n in manuales.values() if list(manuales.values()).count(n) > 1}):
+    numeros_manuales = [n for n in manuales.values() if n != NO_APLICA]
+    if repetidos := sorted({n for n in numeros_manuales if numeros_manuales.count(n) > 1}):
         raise ErrorCierre(f"--asignar: la cuenta {', '.join(repetidos)} está en más de una clave; cada clave "
                           "necesita su propia cuenta")
     detalle = [c for c in cuentas if c.detalle]
     # Las manuales se reservan antes que las automáticas para que ninguna clave las tome.
-    usados = set(manuales.values())
+    usados = set(numeros_manuales)
     resultado = []
     for clave in CATALOGO_BASE:
+        if manuales.get(clave) == NO_APLICA:
+            resultado.append(Asignacion(clave, None, "no aplica al cliente", no_aplica=True))
+            continue
         if clave in manuales:
             resultado.append(Asignacion(clave, manuales[clave], "asignada a mano"))
             continue
@@ -266,16 +323,26 @@ def asignar_claves(cuentas: list[CuentaCliente], manuales: dict[str, str] | None
         # que en un catálogo con la numeración del SAT es el ISR retenido por arrendamiento (216.03).
         mismo = [c for c in candidatos if c.numero == numero_base and c.agrupador == agrupadores[0]
                  and (not obligatorias or clave in _GENERALES)]
+        descartadas = []
         if obligatorias and not mismo:
+            descartadas = candidatos
             candidatos = [c for c in candidatos if any(p in _normal(c.nombre) for p in palabras)]
         elegida, motivo = _elegir(mismo or candidatos, agrupadores, palabras, numero_base, descripcion_base)
         if elegida:
             usados.add(elegida.numero)
         else:
-            motivo = (f"hay {len(candidatos)} cuentas posibles: elige una con --asignar {clave}=NUMERO"
-                      if candidatos else
-                      f"no hay cuenta de detalle con agrupador {' o '.join(agrupadores)}: créala en el "
-                      f"catálogo o elige una con --asignar {clave}=NUMERO")
+            if candidatos:
+                motivo = f"hay {len(candidatos)} cuentas posibles: elige una con --asignar {clave}=NUMERO"
+            elif descartadas:
+                # Hay cuentas con el agrupador, pero ninguna se ve como la general (p. ej. sólo
+                # subcuentas de proveedores): se muestran para que el contador decida.
+                motivo = (f"hay {len(descartadas)} cuentas con agrupador {' o '.join(agrupadores)}, pero ninguna "
+                          f"parece la de '{descripcion_base}': créala o elige una con --asignar {clave}=NUMERO")
+                candidatos = descartadas
+            else:
+                motivo = (f"no hay cuenta de detalle con agrupador {' o '.join(agrupadores)}: créala en el "
+                          f"catálogo, elige una con --asignar {clave}=NUMERO o márcala con --asignar {clave}=-"
+                          " si no aplica")
         resultado.append(Asignacion(clave, elegida.numero if elegida else None, motivo,
                                     [f"{c.numero} {c.nombre}" for c in candidatos[:8]]))
     return resultado
@@ -332,38 +399,100 @@ def catalogo_json(cuentas: list[CuentaCliente], asignaciones: list[Asignacion]) 
     return datos
 
 
-def importar(ruta_excel: str | Path, destino: str | Path, manuales: dict[str, str] | None = None) -> dict:
-    """Lee el Excel, escribe el JSON del catálogo y devuelve el reporte de lo que falta revisar."""
+def _anterior(destino: Path, nuevo: dict[str, list[str]], forzar: bool) -> dict[str, str]:
+    """Asignaciones del JSON que ya existe en ``destino``; se detiene si sobrescribirlo perdería trabajo.
+
+    El JSON del catálogo también guarda ``_cambios`` (cambios de cuentas por mes) y cuentas capturadas
+    a mano: reimportar el Excel los borraría sin aviso y un mes anterior se recalcularía con las
+    cuentas de hoy. Con ``forzar`` se sobrescribe de todos modos.
+    """
+    if not destino.exists():
+        return {}
+    try:
+        datos = json.loads(destino.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        if forzar:
+            return {}
+        raise ErrorCierre(f"{destino}: ya existe y no se puede leer ({e}); usa otro --salida o --forzar") from e
+    if not isinstance(datos, dict):
+        datos = {}
+    # Una cuenta se pierde si su número ya no está en el JSON nuevo, con cualquier clave: la que antes
+    # iba por su número y ahora quedó ligada a ``bancos`` sigue ahí.
+    numeros_nuevos = {v[0] for v in nuevo.values()}
+    se_pierde = (["_cambios"] if datos.get("_cambios") else []) + sorted(
+        k for k, v in datos.items() if not k.startswith("_")
+        and not (isinstance(v, list) and v and v[0] in numeros_nuevos))
+    if se_pierde and not forzar:
+        raise ErrorCierre(f"{destino}: ya existe y al sobrescribirlo se perdería {', '.join(se_pierde[:10])}"
+                          f"{' y más' if len(se_pierde) > 10 else ''}. Escribe en otro --salida y combina a mano, "
+                          "o usa --forzar si ya no se necesitan")
+    previas = datos.get(_METADATOS, {}).get("asignaciones", {}) if isinstance(datos.get(_METADATOS), dict) else {}
+    return {k: v for k, v in previas.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def importar(ruta_excel: str | Path, destino: str | Path, manuales: dict[str, str] | None = None,
+             forzar: bool = False) -> dict:
+    """Lee el Excel, escribe el JSON del catálogo y devuelve el reporte de lo que falta revisar.
+
+    Las asignaciones a mano de una importación anterior al mismo ``destino`` se reutilizan, para que
+    reimportar el Excel (por ejemplo, cuando el cliente abre otro banco) no regrese ``bancos`` a la
+    cuenta genérica y su saldo quede separado de la cuenta real.
+    """
     cuentas, problemas = leer_catalogo_excel(ruta_excel)
     if not cuentas:
         raise ErrorCierre(f"{Path(ruta_excel).name}: no se leyó ninguna cuenta")
+    destino = Path(destino)
+    if not destino.parent.is_dir():
+        raise ErrorCierre(f"No existe la carpeta de --salida: {destino.parent}")
+    por_numero = {c.numero: c for c in cuentas}
+    vistas = _anterior(destino, {}, forzar=True) if destino.exists() else {}
+    reutilizadas = {}
+    for clave, numero in vistas.items():
+        if clave in (manuales or {}) or clave not in CATALOGO_BASE:
+            continue
+        if numero == NO_APLICA or (numero in por_numero and por_numero[numero].detalle):
+            reutilizadas[clave] = numero
+        else:
+            problemas.append(f"'{clave}' estaba asignada a {numero}, que ya no está en el Excel como cuenta de "
+                             f"detalle: vuelve a asignarla con --asignar {clave}=NUMERO")
+    manuales = {**reutilizadas, **(manuales or {})}
     asignaciones = asignar_claves(cuentas, manuales)
-    numeros = {c.numero: c for c in cuentas}
     for a in asignaciones:
         numero_base = CATALOGO_BASE[a.clave][0]
-        if not a.numero and numero_base in numeros:
+        if not a.numero and numero_base in por_numero:
             # La cuenta genérica se queda en el catálogo con su número y chocaría con la del cliente.
             problemas.append(f"'{a.clave}' no tiene cuenta y su número genérico {numero_base} ya es "
-                             f"'{numeros[numero_base].nombre}' en el catálogo del cliente: agrega una cuenta "
+                             f"'{por_numero[numero_base].nombre}' en el catálogo del cliente: agrega una cuenta "
                              f"para '{a.clave}' y asígnala con --asignar {a.clave}=NUMERO")
-    destino = Path(destino)
-    destino.write_text(json.dumps(catalogo_json(cuentas, asignaciones), ensure_ascii=False, indent=2),
-                       encoding="utf-8")
+        if a.numero and a.clave in manuales and por_numero[a.numero].agrupador not in _REGLAS[a.clave][0]:
+            # No se bloquea (el contador puede tener razones), pero un banco en una cuenta de gasto es un error.
+            problemas.append(f"'{a.clave}' quedó en {a.numero} con agrupador {por_numero[a.numero].agrupador}; "
+                             f"se esperaba {' o '.join(_REGLAS[a.clave][0])}. Confírmalo")
+    cuentas_json = catalogo_json(cuentas, asignaciones)
+    _anterior(destino, cuentas_json, forzar)
+    datos: dict[str, object] = dict(cuentas_json)
+    datos[_METADATOS] = {"origen": Path(ruta_excel).name, "asignaciones": dict(sorted(manuales.items()))}
+    destino.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         # Se valida con el mismo cargador del cierre para avisar aquí y no a la mitad de la cartera.
         catalogo_vigente(destino)
-        listo = True
+        valido = True
     except ErrorCierre as e:
         problemas.append(f"El JSON todavía no sirve para el cierre: {e}")
-        listo = False
+        valido = False
+    sin_asignar = {a.clave: {"motivo": a.motivo, "candidatos": a.candidatos}
+                   for a in asignaciones if not a.numero and not a.no_aplica}
     return {
         "archivo": str(destino),
-        "listo_para_cierre": listo,
+        # Listo sólo si el JSON carga y cada clave tiene cuenta del cliente o se marcó como no aplica:
+        # una clave sin asignar publicaría en la balanza un número que el cliente no tiene.
+        "listo_para_cierre": valido and not sin_asignar,
+        "json_valido": valido,
         "cuentas_leidas": len(cuentas),
         "cuentas_de_detalle": sum(c.detalle for c in cuentas),
         "naturaleza_deducida": sum(c.naturaleza_deducida for c in cuentas),
         "asignadas": {a.clave: a.numero for a in asignaciones if a.numero},
-        "sin_asignar": {a.clave: {"motivo": a.motivo, "candidatos": a.candidatos}
-                        for a in asignaciones if not a.numero},
+        "no_aplica": [a.clave for a in asignaciones if a.no_aplica],
+        "sin_asignar": sin_asignar,
         "problemas": problemas,
     }

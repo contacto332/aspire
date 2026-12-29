@@ -83,6 +83,8 @@ def catalogo_vigente(ruta: str | Path | None, hasta: str = ULTIMO_PERIODO) -> Ca
     if not isinstance(datos, dict):
         raise ErrorCierre("Catálogo inválido: el JSON debe ser un objeto {clave: [número, descripción, ...]}")
     cambios = datos.pop("_cambios", [])
+    # Metadatos de ``despacho importar-catalogo`` (asignaciones a mano): no son cuentas.
+    datos.pop("_importado", None)
     problemas: list[str] = []
     cat = CatalogoVigente(dict(CATALOGO_BASE))
     for clave, valor in datos.items():
