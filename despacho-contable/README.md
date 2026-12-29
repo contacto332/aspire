@@ -120,6 +120,17 @@ Con `pf_empresarial`, las deducciones del mes suman gastos pagados, nómina e in
 
 Las deducciones que se arrastran ya incluyen nómina e inversiones. Si capturas `deducciones_acumuladas_previas` a mano, inclúyelas también.
 
+### PTU pagada
+
+La PTU pagada en el ejercicio se resta en el pago provisional. Se toma de los CFDI de nómina con percepción `003` por su `FechaPago`, y se arrastra entre meses como los demás acumulados (`ptu_pagada` en `acumulados_isr.json`).
+
+- **Personas físicas (art. 106 LISR):** se resta completa de la base, desde el mes en que se paga.
+- **Personas morales (art. 14 fr. II inciso a LISR):** se disminuye de la utilidad fiscal en partes iguales de mayo a diciembre, de forma acumulativa (1/8 en mayo, 8/8 en diciembre), hasta el monto de la utilidad y antes de las pérdidas. No se recalcula el coeficiente de utilidad.
+- **No es deducible** (art. 28 fr. XXVI LISR): la PTU de los recibos ya no entra en la nómina deducible.
+- **Primer mes que se procesa:** si la PTU se pagó antes, captura `ptu_pagada_previa` (total pagado en el ejercicio hasta el mes anterior). Sin cierre anterior ni captura se toma 0, sin aviso, porque casi ningún mes la trae.
+
+Texto de la LISR consultado con última reforma DOF 13-11-2026 ([Cámara de Diputados](https://www.diputados.gob.mx/LeyesBiblio/pdf/LISR.pdf)).
+
 ### Pólizas manuales y saldos iniciales
 
 `polizas_manuales` apunta a un JSON con las pólizas de todos los meses; cada cierre toma las de su periodo y rechaza las que no cuadran:
@@ -287,6 +298,6 @@ despacho/
 
 ## Advertencias
 
-- Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: valores que excluye el art. 5-C LIVA, deducciones sin CFDI, ajuste anual por inflación, PTU, estímulos fiscales, etc.
+- Los resultados son **papeles de trabajo para revisión del contador**. No sustituyen el criterio profesional: valores que excluye el art. 5-C LIVA, deducciones sin CFDI, ajuste anual por inflación, cálculo de la PTU por repartir, estímulos fiscales, etc.
 - El TXT de la DIOT sigue el [instructivo de carga masiva del SAT de enero de 2025](https://wu1pteprostadeclara.blob.core.windows.net/plantillas-imagenes/AyudaCargaMasiva77.pdf), sección 3. Los importes de IVA acreditable y no acreditable se reportan como monto del IVA, redondeado al peso. Quedan vacíos los campos que el sistema no calcula: importaciones con pedimento, los de actividades exentas o no objeto del contribuyente. Los proveedores extranjeros no emiten CFDI, así que no aparecen solos; si los agregas a mano necesitan NIF y país. Revisa la hoja Alertas antes de subir el archivo: el SAT rechaza todo el TXT si un renglón no cumple.
 - Los XML de ejemplo son sintéticos. No están sellados ni timbrados.

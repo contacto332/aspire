@@ -2,7 +2,8 @@
 
 Todos los resultados son *papeles de trabajo* para revisión del contador; no
 sustituyen el criterio profesional (p. ej. valores que excluye el art. 5-C LIVA,
-deducciones sin CFDI, ajustes por inflación, PTU, estímulos, etc.).
+deducciones sin CFDI, ajustes por inflación, estímulos, etc.). La PTU pagada sí se
+resta en los pagos provisionales (``ptu_pagada``).
 """
 
 from __future__ import annotations
@@ -197,13 +198,24 @@ def nomina_deducible(clasificados: list[Clasificado], anio: int, mes: int,
 
     De los pagos exentos para el trabajador sólo se deduce el 47%, o el 53% si las prestaciones
     no disminuyeron respecto del ejercicio anterior (art. 28 fr. XXX LISR). No incluye "otros
-    pagos" (subsidio al empleo, reembolsos), que no son sueldo.
+    pagos" (subsidio al empleo, reembolsos), que no son sueldo, ni la PTU, que no es deducible
+    (art. 28 fr. XXVI LISR) y se resta aparte en el pago provisional (``ptu_pagada``).
     """
     total = CERO
     for k in clasificados:
         n = k.cfdi.nomina
         if k.categoria == NOMINA and n and n.fecha_pago[:7] == f"{anio}-{mes:02d}":
-            total += n.total_percepciones - n.total_exento * (1 - factor_exento)
+            total += (n.total_percepciones - n.ptu) - (n.total_exento - n.ptu_exento) * (1 - factor_exento)
+    return _r(total)
+
+
+def ptu_pagada(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:
+    """PTU pagada en el mes según los CFDI de nómina (percepción 003), por su FechaPago."""
+    total = CERO
+    for k in clasificados:
+        n = k.cfdi.nomina
+        if k.categoria == NOMINA and n and n.fecha_pago[:7] == f"{anio}-{mes:02d}":
+            total += n.ptu
     return _r(total)
 
 
@@ -245,13 +257,24 @@ def isr_resico_pf(ingresos_mes: Decimal, isr_retenido: Decimal = CERO) -> dict:
     }
 
 
+# Art. 14 fr. II inciso a) LISR: la PTU pagada se disminuye en partes iguales de mayo a diciembre.
+_MESES_PTU_PM = 8
+
+
 def isr_pm_provisional(ingresos_acumulados: Decimal, coeficiente_utilidad: Decimal,
                        pagos_provisionales_previos: Decimal = CERO,
                        perdidas_pendientes: Decimal = CERO,
-                       retenciones: Decimal = CERO) -> dict:
-    """Pago provisional de personas morales del régimen general (art. 14 LISR)."""
+                       retenciones: Decimal = CERO,
+                       ptu_pagada: Decimal = CERO, mes: int = 12) -> dict:
+    """Pago provisional de personas morales del régimen general (art. 14 LISR).
+
+    ``ptu_pagada`` es la PTU pagada en el ejercicio hasta el mes del pago. Se disminuye de forma
+    acumulativa en octavos de mayo a diciembre (en mayo 1/8, en diciembre 8/8), hasta el monto de
+    la utilidad fiscal y antes de las pérdidas, en el orden de los incisos a) y c) de la fr. II.
+    """
     utilidad = _r(ingresos_acumulados * coeficiente_utilidad)
-    base = max(utilidad - perdidas_pendientes, CERO)
+    ptu = min(_r(ptu_pagada * max(mes - 4, 0) / _MESES_PTU_PM), utilidad)
+    base = max(utilidad - ptu - perdidas_pendientes, CERO)
     causado = _r(base * TASA_ISR_PM)
     pagar = causado - pagos_provisionales_previos - retenciones
     return {
@@ -259,7 +282,9 @@ def isr_pm_provisional(ingresos_acumulados: Decimal, coeficiente_utilidad: Decim
         "ingresos_acumulados": _r(ingresos_acumulados),
         "coeficiente_utilidad": coeficiente_utilidad,
         "utilidad_fiscal_estimada": utilidad,
-        "perdidas_aplicadas": min(perdidas_pendientes, utilidad),
+        "ptu_pagada": _r(ptu_pagada),
+        "ptu_aplicada": ptu,
+        "perdidas_aplicadas": min(perdidas_pendientes, utilidad - ptu),
         "base": base,
         "isr_causado_acumulado": causado,
         "pagos_provisionales_previos": _r(pagos_provisionales_previos),
@@ -311,15 +336,20 @@ def aplicar_tarifa(base: Decimal, meses: int = 1, *, anio: int) -> Decimal:
 def isr_pf_actividad_empresarial(ingresos_acumulados: Decimal, deducciones_acumuladas: Decimal, mes: int,
                                  pagos_provisionales_previos: Decimal = CERO,
                                  retenciones_acumuladas: Decimal = CERO,
-                                 perdidas_pendientes: Decimal = CERO, *, anio: int) -> dict:
-    """Pago provisional PF actividad empresarial / profesional (art. 106 LISR)."""
-    base = max(ingresos_acumulados - deducciones_acumuladas - perdidas_pendientes, CERO)
+                                 perdidas_pendientes: Decimal = CERO, *, anio: int,
+                                 ptu_pagada: Decimal = CERO) -> dict:
+    """Pago provisional PF actividad empresarial / profesional (art. 106 LISR).
+
+    ``ptu_pagada`` es la PTU pagada en el ejercicio hasta el mes del pago; se resta completa.
+    """
+    base = max(ingresos_acumulados - deducciones_acumuladas - ptu_pagada - perdidas_pendientes, CERO)
     causado = aplicar_tarifa(base, meses=mes, anio=anio)
     pagar = causado - pagos_provisionales_previos - retenciones_acumuladas
     return {
         "regimen": "PF actividad empresarial y profesional (art. 106 LISR)",
         "ingresos_acumulados": _r(ingresos_acumulados),
         "deducciones_acumuladas": _r(deducciones_acumuladas),
+        "ptu_pagada": _r(ptu_pagada),
         "base": _r(base),
         "isr_causado_acumulado": causado,
         "pagos_provisionales_previos": _r(pagos_provisionales_previos),

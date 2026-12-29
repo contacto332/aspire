@@ -136,6 +136,10 @@ class Nomina:
     isr_retenido: Decimal = CERO
     curp: str = ""
     num_empleado: str = ""
+    # Percepciones con TipoPercepcion 003 (PTU). No es deducible (art. 28 fr. XXVI LISR), pero la
+    # PTU pagada se resta en los pagos provisionales (arts. 14 fr. II y 106 LISR).
+    ptu: Decimal = CERO
+    ptu_exento: Decimal = CERO
 
 
 @dataclass
@@ -307,6 +311,10 @@ def _leer_nomina(raiz: ET.Element) -> Nomina | None:
     deducciones = _hijo(nom, "Deducciones")
     percepciones = _hijo(nom, "Percepciones")
     receptor = _hijo(nom, "Receptor")
+    # <nomina12:Percepcion TipoPercepcion="003" Clave="..." Concepto="PTU" ImporteGravado="1200.00"
+    #                      ImporteExento="3000.00"/>  (catálogo c_TipoPercepcion: 003 = PTU)
+    ptu = [p for p in _hijos(percepciones, "Percepcion") if p.get("TipoPercepcion") == "003"]
+    ptu_exento = sum((_dec(p.get("ImporteExento")) for p in ptu), CERO)
     return Nomina(
         fecha_pago=nom.get("FechaPago", ""),
         total_percepciones=_dec(nom.get("TotalPercepciones")),
@@ -316,6 +324,8 @@ def _leer_nomina(raiz: ET.Element) -> Nomina | None:
         isr_retenido=_dec(deducciones.get("TotalImpuestosRetenidos")) if deducciones is not None else CERO,
         curp=receptor.get("Curp", "") if receptor is not None else "",
         num_empleado=receptor.get("NumEmpleado", "") if receptor is not None else "",
+        ptu=sum((_dec(p.get("ImporteGravado")) for p in ptu), CERO) + ptu_exento,
+        ptu_exento=ptu_exento,
     )
 
 

@@ -59,6 +59,9 @@ class ConfigCliente:
     deducciones_acumuladas_previas: str | None = None
     pagos_provisionales_previos: str | None = None
     retenciones_isr_previas: str | None = None
+    # PTU pagada en el ejercicio hasta el mes anterior. La del mes sale de los CFDI de nómina
+    # (percepción 003); este dato sólo hace falta en el primer mes que se procesa.
+    ptu_pagada_previa: str | None = None
     # Sólo pf_empresarial. Activos que se deducen por porcentajes anuales (ver inversiones.py) y parte
     # deducible de la nómina exenta: "0.47", o "0.53" si no disminuyeron las prestaciones.
     inversiones: list[dict] = field(default_factory=list)
@@ -190,7 +193,10 @@ _ACUMULADOS = {
     "deducciones_acumuladas_previas": "deducciones",
     "pagos_provisionales_previos": "pagos_provisionales",
     "retenciones_isr_previas": "retenciones_isr",
+    "ptu_pagada_previa": "ptu_pagada",
 }
+# Sin cierre anterior, un faltante de estos se avisa. La PTU no: casi ningún mes la trae.
+_ACUMULADOS_OBLIGATORIOS = set(_ACUMULADOS) - {"ptu_pagada_previa"}
 # El RESICO PF paga cada mes sobre los ingresos del mes: no acumula.
 _REGIMENES_ACUMULATIVOS = {"pm", "pf_empresarial"}
 
@@ -222,7 +228,7 @@ def _acumulados_previos(cfg: ConfigCliente, carpeta_cliente: Path, anio: int, me
                               f"deja {anterior.get(clave, CERO)}")
         elif anterior is not None:
             previos[clave] = anterior.get(clave, CERO)
-        elif mes > 1:
+        elif mes > 1 and campo in _ACUMULADOS_OBLIGATORIOS:
             faltan.append(campo)
     if faltan:
         avisos.append(f"No hay cierre de {periodo(anio, mes - 1)} ni valor en la cartera para {', '.join(faltan)}: "
@@ -238,11 +244,13 @@ def _acumulados_al_cierre(isr: dict, previos: dict[str, Decimal]) -> dict[str, D
         # Lo que se calculó pagar en el mes; si se presentó otro importe, se captura en la cartera siguiente.
         "pagos_provisionales": previos["pagos_provisionales"] + isr["isr_a_pagar"],
         "retenciones_isr": isr.get("retenciones_acumuladas", isr.get("retenciones", CERO)),
+        "ptu_pagada": isr["ptu_pagada"],
     }
 
 
 def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal]) -> dict:
     D = Decimal
+    ptu = previos["ptu_pagada"] + impuestos.ptu_pagada(clasificados, anio, mes)
     if cfg.regimen == "resico_pf":
         return impuestos.isr_resico_pf(impuestos.ingresos_cobrados(clasificados, anio, mes),
                                        impuestos.isr_retenido_por_clientes(clasificados, anio, mes))
@@ -262,6 +270,7 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal
             previos["retenciones_isr"] + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
             D(cfg.perdidas_pendientes),
             anio=anio,
+            ptu_pagada=ptu,
         ) | del_mes
     return impuestos.isr_pm_provisional(
         previos["ingresos"] + ingresos_facturados(clasificados, anio, mes),
@@ -269,6 +278,8 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal
         previos["pagos_provisionales"],
         D(cfg.perdidas_pendientes),
         previos["retenciones_isr"] + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
+        ptu_pagada=ptu,
+        mes=mes,
     )
 
 
