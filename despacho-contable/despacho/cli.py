@@ -109,6 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalogo", help="JSON del catálogo de cuentas del cliente")
     p.add_argument("--salida", default="salida")
 
+    p = sub.add_parser("importar-catalogo",
+                       help="Convierte el catálogo de cuentas del cliente (Excel o CSV) al JSON de --catalogo")
+    p.add_argument("excel", help=".xlsx, .xls o .csv con columnas Num cuenta, Nombre y Agrupador SAT")
+    p.add_argument("--salida", required=True, help="JSON a escribir; se usa como 'catalogo' en la cartera")
+    p.add_argument("--asignar", action="append", default=[], metavar="CLAVE=NUMERO",
+                   help="Liga a mano una clave de la herramienta con una cuenta (repetible), "
+                        "p. ej. --asignar bancos=1120-001-000; con '-' la clave no aplica al cliente")
+    p.add_argument("--forzar", action="store_true",
+                   help="Sobrescribe --salida aunque tenga _cambios o cuentas que el Excel no trae")
+
     a = ap.parse_args(argv)
     try:
         return _ejecutar(a)
@@ -156,6 +166,18 @@ def _ejecutar(a: argparse.Namespace) -> int:
         return _sugerir_cuentas(a)
     elif a.cmd == "coi-terceros":
         return _coi_terceros(a)
+    elif a.cmd == "importar-catalogo":
+        from .importar_catalogo import importar
+        manuales = {}
+        for par in a.asignar:
+            clave, igual, numero = par.partition("=")
+            if not igual or not clave or not numero:
+                raise ErrorCierre(f"--asignar {par!r}: usa CLAVE=NUMERO, p. ej. bancos=1120-001-000")
+            manuales[clave.strip()] = numero.strip()
+        reporte = importar(a.excel, a.salida, manuales, forzar=a.forzar)
+        _imprimir(reporte)
+        # Código 3: el JSON se escribió, pero hay claves que siguen con la cuenta genérica o no carga.
+        return 0 if reporte["listo_para_cierre"] else 3
     return 0
 
 

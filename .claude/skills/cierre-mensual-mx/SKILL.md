@@ -32,6 +32,12 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 | `perdidas_pendientes` | Pérdidas por amortizar; las da el contador |
 | `saldos_iniciales`, `saldo_iva_a_favor` | Sólo en el primer mes que se procesa |
 | `polizas_manuales` | Pagos al SAT, comisiones, depreciación, ajustes: lo que no tiene CFDI |
+| `catalogo` | JSON que genera `despacho importar-catalogo <Excel del cliente> --salida <json>`. Ver abajo |
+
+**Catálogo del cliente.** Si el cliente tiene catálogo en Excel, conviértelo una vez con `importar-catalogo` y pon el JSON en `catalogo`. Revisa el reporte antes del primer cierre:
+- cada clave de `sin_asignar` se liga con `--asignar clave=NUMERO`, eligiendo de sus `candidatos` con el contador (por ejemplo, la cuenta de banco principal), o se marca con `--asignar clave=-` si no aplica al cliente;
+- `listo_para_cierre` debe quedar en `true`; si no, `problemas` dice qué cuenta agregar al catálogo del cliente;
+- en `cuentas_por_proveedor` usa el número del cliente (`6100-029-000`).
 
 La herramienta arrastra el IVA a favor, los saldos contables y los acumulados de ISR (`acumulados_isr.json` de cada mes); en enero vuelven a 0. Cierra los meses en orden: si falta el mes anterior, el ISR toma 0 y el cierre lo avisa. Un valor capturado en la cartera manda sobre el arrastrado y el cierre avisa la diferencia: confirma con el contador cuál es el bueno. Con `pf_empresarial` y `resico_pm`, si capturas `deducciones_acumuladas_previas`, incluye nómina e inversiones de los meses anteriores.
 

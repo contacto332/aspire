@@ -50,9 +50,16 @@ class CatalogoVigente:
     futuras: set[str] = field(default_factory=set)
 
     def resolver(self, clave: str) -> str:
-        """Clave vigente que corresponde a ``clave`` (sigue los reemplazos encadenados)."""
+        """Clave vigente que corresponde a ``clave`` (sigue los reemplazos encadenados).
+
+        También acepta el número de cuenta del cliente (``1120-001-000``) en lugar de la clave, para
+        que ``cuentas_por_proveedor`` pueda usar los números de un catálogo importado de Excel aunque
+        esa cuenta esté ligada a una clave de la herramienta, como ``bancos``.
+        """
         while clave in self.reemplazos:
             clave = self.reemplazos[clave]
+        if clave not in self.cuentas:
+            clave = next((k for k, c in self.cuentas.items() if c[0] == clave), clave)
         return clave
 
 
@@ -76,6 +83,8 @@ def catalogo_vigente(ruta: str | Path | None, hasta: str = ULTIMO_PERIODO) -> Ca
     if not isinstance(datos, dict):
         raise ErrorCierre("Catálogo inválido: el JSON debe ser un objeto {clave: [número, descripción, ...]}")
     cambios = datos.pop("_cambios", [])
+    # Metadatos de ``despacho importar-catalogo`` (asignaciones a mano): no son cuentas.
+    datos.pop("_importado", None)
     problemas: list[str] = []
     cat = CatalogoVigente(dict(CATALOGO_BASE))
     for clave, valor in datos.items():
