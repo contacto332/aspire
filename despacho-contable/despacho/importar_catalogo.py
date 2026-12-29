@@ -448,7 +448,9 @@ def importar(ruta_excel: str | Path, destino: str | Path, manuales: dict[str, st
     vistas = _anterior(destino, {}, forzar=True) if destino.exists() else {}
     reutilizadas = {}
     for clave, numero in vistas.items():
-        if clave in (manuales or {}) or clave not in CATALOGO_BASE:
+        # Lo que el usuario asigna ahora manda: si da a otra clave el número de una asignación
+        # anterior, la anterior se descarta en vez de chocar con ella.
+        if clave in (manuales or {}) or clave not in CATALOGO_BASE or numero in (manuales or {}).values():
             continue
         if numero == NO_APLICA or (numero in por_numero and por_numero[numero].detalle):
             reutilizadas[clave] = numero
@@ -472,14 +474,21 @@ def importar(ruta_excel: str | Path, destino: str | Path, manuales: dict[str, st
     _anterior(destino, cuentas_json, forzar)
     datos: dict[str, object] = dict(cuentas_json)
     datos[_METADATOS] = {"origen": Path(ruta_excel).name, "asignaciones": dict(sorted(manuales.items()))}
-    destino.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Se escribe aparte y se valida con el mismo cargador del cierre antes de reemplazar: un JSON que
+    # no carga no debe tomar el lugar de un catálogo que funciona, porque detendría el cierre del cliente.
+    nuevo = destino.with_name(destino.stem + ".nuevo" + destino.suffix)
+    nuevo.write_text(json.dumps(datos, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
-        # Se valida con el mismo cargador del cierre para avisar aquí y no a la mitad de la cartera.
-        catalogo_vigente(destino)
+        catalogo_vigente(nuevo)
         valido = True
     except ErrorCierre as e:
         problemas.append(f"El JSON todavía no sirve para el cierre: {e}")
         valido = False
+    if valido or forzar or not destino.exists():
+        nuevo.replace(destino)
+    else:
+        problemas.append(f"{destino} no se reemplazó y sigue como estaba; el resultado quedó en {nuevo}")
+        destino = nuevo
     sin_asignar = {a.clave: {"motivo": a.motivo, "candidatos": a.candidatos}
                    for a in asignaciones if not a.numero and not a.no_aplica}
     return {

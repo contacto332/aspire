@@ -4,10 +4,12 @@ import io
 import json
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 from despacho.catalogo import ErrorCierre, catalogo_vigente
 from despacho.cierre import ConfigCliente, cierre_mensual
+from despacho.cierres import preparar_saldos
 from despacho.cli import main
 from despacho.importar_catalogo import (
     asignar_claves, importar, leer_catalogo_excel, naturaleza_por_agrupador, normalizar_agrupador,
@@ -233,6 +235,24 @@ class ImportarTests(Catalogo):
         self.assertEqual(reporte["asignadas"]["bancos"], "1120-001-000")
         self.assertEqual(catalogo_vigente(destino).cuentas["bancos"][0], "1120-001-000")
 
+    def test_reimportar_moviendo_una_cuenta_de_clave(self):
+        self.importar({**LISTO, "iva_retenido_clientes": "1180-003-000"})
+        reporte, _ = self.importar({"iva_a_favor": "1180-003-000"})
+        self.assertEqual(reporte["asignadas"]["iva_a_favor"], "1180-003-000")
+        self.assertNotEqual(reporte["asignadas"].get("iva_retenido_clientes"), "1180-003-000")
+
+    def test_reimportar_invalido_no_reemplaza_el_que_funciona(self):
+        reporte, destino = self.importar(LISTO)
+        self.assertTrue(reporte["listo_para_cierre"])
+        antes = destino.read_text(encoding="utf-8")
+        # El cliente agrega una cuenta con el número genérico de IEPS (208-02), que marcó como no aplica:
+        # el JSON nuevo ya no carga, y el que funcionaba se conserva.
+        filas = CATALOGO + [["208-02", "PAPELERIA SUCURSAL", "", "601.55"]]
+        reporte = importar(self.csv(filas), destino)
+        self.assertFalse(reporte["json_valido"])
+        self.assertEqual(destino.read_text(encoding="utf-8"), antes)
+        self.assertEqual(Path(reporte["archivo"]).name, "catalogo.nuevo.json")
+
     def test_reimportar_no_borra_cambios(self):
         _, destino = self.importar(LISTO)
         datos = json.loads(destino.read_text(encoding="utf-8"))
@@ -283,6 +303,18 @@ class CierreConCatalogoTests(Base):
         self.assertIn((True, "6100-029-000"), cuentas)
         self.assertTrue({"1120-001-000", "1200-001-000", "2110-002-000"} <= {c for _, c in cuentas})
         self.assertFalse({c for _, c in cuentas} & {"102-01", "118-01", "201-01"})
+
+
+class SaldosPorNumeroTests(Catalogo):
+    def test_saldo_capturado_con_el_numero_pasa_a_la_clave(self):
+        destino = self.dir / "catalogo.json"
+        importar(self.csv(), destino, LISTO)
+        cat = catalogo_vigente(destino)
+        saldos = preparar_saldos({"1120-001-000": Decimal("5000"), "bancos": Decimal("100"),
+                                  "6100-029-000": Decimal("7")}, cat, {})
+        self.assertEqual(saldos["bancos"], Decimal("5100"))
+        self.assertEqual(saldos["6100-029-000"], Decimal("7"))
+        self.assertNotIn("1120-001-000", saldos)
 
 
 def _hoja(archivos, nombre):

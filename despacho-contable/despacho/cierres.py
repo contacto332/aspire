@@ -99,8 +99,15 @@ def agregar_manuales(polizas: list[Poliza], ruta: str | Path | None, catalogo: C
 def preparar_saldos(saldos: dict[str, Decimal], catalogo: CatalogoVigente,
                     catalogo_anterior: dict[str, list[str]]) -> dict[str, Decimal]:
     """Revisa que cada saldo inicial tenga cuenta y descarta las cuentas retiradas que ya están en cero."""
-    problemas, vigentes = [], {}
-    for clave, saldo in saldos.items():
+    problemas: list[str] = []
+    vigentes: dict[str, Decimal] = {}
+    for original, saldo in saldos.items():
+        clave = original
+        if clave not in catalogo.cuentas and clave not in catalogo.retiradas:
+            # Saldos capturados (o guardados en un mes anterior) con el número de cuenta del cliente:
+            # si ese número ahora está ligado a una clave, como ``bancos`` tras importar el catálogo
+            # de Excel, el saldo pasa a esa clave.
+            clave = catalogo.resolver(clave)
         cuenta = catalogo.cuentas.get(clave) or catalogo.retiradas.get(clave)
         if cuenta is None:
             if saldo:
@@ -108,12 +115,13 @@ def preparar_saldos(saldos: dict[str, Decimal], catalogo: CatalogoVigente,
                                  f"_cambios {{\"desde\": \"AAAA-MM\", \"clave\": \"{clave}\", "
                                  "\"reemplazada_por\": \"...\"}")
             continue
-        anterior = catalogo_anterior.get(clave)
+        anterior = catalogo_anterior.get(original)
         if saldo and anterior and anterior[3] != cuenta[3]:
             problemas.append(f"'{clave}' cambió de naturaleza {anterior[3]} a {cuenta[3]} con saldo {saldo}; crea otra "
                              "clave con la naturaleza correcta y usa 'reemplazada_por'")
         if saldo or clave in catalogo.cuentas:
-            vigentes[clave] = saldo
+            # Dos entradas pueden caer en la misma clave (el número y la clave): se suman.
+            vigentes[clave] = vigentes.get(clave, Decimal(0)) + saldo
     if problemas:
         raise ErrorCierre("Cambio de cuentas sin resolver: " + "; ".join(problemas))
     return vigentes

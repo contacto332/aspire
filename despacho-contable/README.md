@@ -232,7 +232,8 @@ despacho importar-catalogo "catalogo cliente.xlsx" --salida clientes/EKU9003173C
   ```
 
   Las asignaciones quedan guardadas en el JSON (`_importado`): al reimportar el Excel, por ejemplo cuando el cliente abre otra cuenta, se reutilizan. Si una ya no existe en el Excel, el reporte lo dice.
-- **Reimportar:** si el JSON de `--salida` tiene `_cambios` o cuentas que el Excel no trae (capturadas a mano), el comando se detiene para no borrarlas. Escribe en otro archivo y combínalos, o usa `--forzar`.
+- **Reimportar:** si el JSON de `--salida` tiene `_cambios` o cuentas que el Excel no trae (capturadas a mano), el comando se detiene para no borrarlas. Escribe en otro archivo y combínalos, o usa `--forzar`. Si el JSON nuevo no carga, el anterior se conserva y el nuevo queda en `<nombre>.nuevo.json` para revisarlo.
+- **Saldos por número:** en `saldos_iniciales` puedes usar los números de cuenta del cliente; si un número quedó ligado a una clave (por ejemplo `bancos`), su saldo pasa a esa clave.
 
 - **Resto del catálogo:** las demás cuentas de detalle quedan en el JSON con su número como clave, para usarlas en `cuentas_por_proveedor`.
 - **Revisión:** el JSON se valida con el mismo cargador del cierre (`json_valido`). `listo_para_cierre` es `true` sólo si además cada clave tiene cuenta del cliente o se marcó como no aplica; si no, `sin_asignar` y `problemas` dicen qué falta. Lee también el aviso de cuentas de orden, cuya naturaleza se deduce. Por ejemplo, el cliente no tiene cuenta para el IVA que le retienen sus clientes y su número genérico ya lo ocupa otra cuenta: agrégala al catálogo y asígnala.
