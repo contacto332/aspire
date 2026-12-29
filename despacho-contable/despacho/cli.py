@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--xml", required=True, help="Carpeta con XML emitidos y recibidos")
     p.add_argument("--anio", type=int, required=True)
     p.add_argument("--mes", type=int, required=True)
-    p.add_argument("--regimen", default="pm", choices=["pm", "pf_empresarial", "resico_pf", "no_lucrativa"])
+    p.add_argument("--regimen", default="pm", choices=["pm", "pf_empresarial", "resico_pf", "resico_pm", "no_lucrativa"])
     p.add_argument("--banco", help="CSV del estado de cuenta")
     p.add_argument("--coeficiente", default="0", help="Coeficiente de utilidad (PM)")
     p.add_argument("--lista-69b", help="CSV del listado completo 69-B del SAT")

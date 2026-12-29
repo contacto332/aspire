@@ -70,7 +70,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 
 4. Ejecuta `python3 -m despacho lote cartera.json`.
 
-Valores de `regimen`: `pm`, `pf_empresarial`, `resico_pf` o `no_lucrativa`.
+Valores de `regimen`: `pm`, `pf_empresarial`, `resico_pf`, `resico_pm` o `no_lucrativa`.
 
 **Acumulados de ISR.** El ejemplo arranca en noviembre, por eso trae los acumulados hasta octubre. Si cierras los meses en orden, captúralos sólo en el primer mes que procesas: cada cierre deja `acumulados_isr.json` (ingresos, deducciones, pagos provisionales y retenciones del ejercicio) y el mes siguiente parte de ahí. En enero empiezan en 0.
 
@@ -130,6 +130,17 @@ La PTU pagada en el ejercicio se resta en el pago provisional. Se toma de los CF
 - **Primer mes que se procesa:** si la PTU se pagó antes, captura `ptu_pagada_previa` (total pagado en el ejercicio hasta el mes anterior). Sin cierre anterior ni captura se toma 0, sin aviso, porque casi ningún mes la trae.
 
 Texto de la LISR consultado con última reforma DOF 13-11-2026 ([Cámara de Diputados](https://www.diputados.gob.mx/LeyesBiblio/pdf/LISR.pdf)).
+
+### Personas morales en RESICO
+
+Con `"regimen": "resico_pm"` el pago provisional se calcula sobre flujo de efectivo (art. 211 LISR): ingresos cobrados del año menos deducciones pagadas, PTU pagada y pérdidas pendientes, por el 30%, menos los pagos anteriores. No usa coeficiente de utilidad.
+
+- **Deducciones:** las mismas que con `pf_empresarial`: gastos pagados, nómina (47% de la parte exenta, o `"factor_nomina_exenta": "0.53"`) e `inversiones`. Para las inversiones usa las tasas del art. 209 LISR si las del año no pasan de 3 millones; si pasan, las del Título II. La tasa la da el contador en cada activo.
+- **Sin CFDI:** las cuotas al IMSS y otras deducciones sin CFDI no entran solas. Súmalas en `deducciones_acumuladas_previas` de la cartera del mes siguiente.
+- **Tope de ingresos:** desde la reforma del DOF del 13-11-2026 es de 50 millones (art. 206). Si los ingresos cobrados del año lo pasan, el cierre avisa: el cliente tributa en el Título II desde el ejercicio siguiente y presenta el aviso a más tardar el 31 de enero.
+- **Acumulados:** se arrastran igual que con `pf_empresarial`.
+
+Aunque algunas personas morales en RESICO no presenten pagos, el papel de trabajo mensual sale igual, para tener la cifra lista.
 
 ### Personas morales con fines no lucrativos (Título III)
 

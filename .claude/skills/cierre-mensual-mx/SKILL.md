@@ -27,13 +27,13 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 | `donataria_autorizada` (no_lucrativa) | `true` si tiene autorización para recibir donativos deducibles: el tope de actividades distintas sube de 5% a 10% |
 | `ptu_pagada_previa` | Sólo en el primer mes que se procesa, si ya se pagó PTU en el ejercicio sin recibos de nómina en la carpeta; después sale de las nóminas con percepción 003 |
 | `pagos_provisionales_previos` | En el primer mes, lo presentado en el ejercicio. Después, sólo si lo presentado difiere de lo calculado: captura el total realmente pagado |
-| `inversiones` (pf_empresarial) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
+| `inversiones` (pf_empresarial, resico_pm) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
 | `coeficiente_utilidad` (pm) | Última declaración anual que corresponda; lo da el contador |
 | `perdidas_pendientes` | Pérdidas por amortizar; las da el contador |
 | `saldos_iniciales`, `saldo_iva_a_favor` | Sólo en el primer mes que se procesa |
 | `polizas_manuales` | Pagos al SAT, comisiones, depreciación, ajustes: lo que no tiene CFDI |
 
-La herramienta arrastra el IVA a favor, los saldos contables y los acumulados de ISR (`acumulados_isr.json` de cada mes); en enero vuelven a 0. Cierra los meses en orden: si falta el mes anterior, el ISR toma 0 y el cierre lo avisa. Un valor capturado en la cartera manda sobre el arrastrado y el cierre avisa la diferencia: confirma con el contador cuál es el bueno. Con `pf_empresarial`, si capturas `deducciones_acumuladas_previas`, incluye nómina e inversiones de los meses anteriores.
+La herramienta arrastra el IVA a favor, los saldos contables y los acumulados de ISR (`acumulados_isr.json` de cada mes); en enero vuelven a 0. Cierra los meses en orden: si falta el mes anterior, el ISR toma 0 y el cierre lo avisa. Un valor capturado en la cartera manda sobre el arrastrado y el cierre avisa la diferencia: confirma con el contador cuál es el bueno. Con `pf_empresarial` y `resico_pm`, si capturas `deducciones_acumuladas_previas`, incluye nómina e inversiones de los meses anteriores.
 
 ## 2. Ejecutar
 
@@ -97,6 +97,7 @@ Si falta `openpyxl`, la herramienta genera un CSV por hoja. La diferencia de la 
 | Hubo ingresos exentos (o no objeto): … proporción | Reporta la proporción y pregunta si algún gasto es exclusivo de actos gravados o exentos, o si se vendió un activo fijo. La herramienta la aplica a todos los gastos |
 | Gastos no deducibles por …: … remanente distribuible ficto (no_lucrativa) | Reporta proveedor e importe; el contador decide si se corrige el comprobante o se provisiona el ISR del 35% que se entera en febrero |
 | Los ingresos gravados de IVA son …% … art. 80 LISR (no_lucrativa) | Pregunta qué ingresos son por actividades distintas a sus fines: la herramienta sólo aproxima con los gravados de IVA |
+| Los ingresos cobrados del año … pasan de 50,000,000 (art. 206 LISR) (resico_pm) | Avisa al contador: el cliente deja el RESICO el año siguiente y presenta el aviso de actualización a más tardar el 31 de enero |
 | Compra de activo … sin registrar en 'inversiones' | Pide fecha de inicio de uso, monto deducible y tasa. Se deduce en ISR a partir de que la registres |
 | El ISR usa la tarifa de … | La tarifa de ese ejercicio está sin revisar: pide el Anexo 8 vigente y entrega como "Detenido" |
 | Movimiento sin CFDI | Pregunta qué es; se registra como póliza manual |
