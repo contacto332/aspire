@@ -431,6 +431,40 @@ def aplicar_tarifa(base: Decimal, meses: int = 1, *, anio: int) -> Decimal:
     return _r(cuota + (base - li) * pct)
 
 
+# Art. 206 LISR, párrafo reformado DOF 13-11-2026 (antes 35 millones).
+LIMITE_INGRESOS_RESICO_PM = Decimal("50000000")
+
+
+def isr_resico_pm(ingresos_acumulados: Decimal, deducciones_acumuladas: Decimal,
+                  pagos_provisionales_previos: Decimal = CERO, retenciones_acumuladas: Decimal = CERO,
+                  perdidas_pendientes: Decimal = CERO, ptu_pagada: Decimal = CERO) -> dict:
+    """Pago provisional de personas morales en RESICO (art. 211 LISR).
+
+    Flujo de efectivo: ingresos cobrados del ejercicio menos deducciones pagadas (art. 208), la PTU
+    pagada y las pérdidas pendientes, por la tasa del art. 9 (30%). Se acreditan los pagos
+    provisionales anteriores y las retenciones del art. 54 (intereses bancarios).
+    """
+    base = max(ingresos_acumulados - deducciones_acumuladas - ptu_pagada - perdidas_pendientes, CERO)
+    causado = _r(base * TASA_ISR_PM)
+    pagar = causado - pagos_provisionales_previos - retenciones_acumuladas
+    return {
+        "regimen": "PM en RESICO (art. 211 LISR)",
+        "ingresos_acumulados": _r(ingresos_acumulados),
+        "deducciones_acumuladas": _r(deducciones_acumuladas),
+        "ptu_pagada": _r(ptu_pagada),
+        "perdidas_aplicadas": _r(min(perdidas_pendientes, max(ingresos_acumulados - deducciones_acumuladas
+                                                               - ptu_pagada, CERO))),
+        "base": _r(base),
+        "tasa": TASA_ISR_PM,
+        "isr_causado_acumulado": causado,
+        "pagos_provisionales_previos": _r(pagos_provisionales_previos),
+        "retenciones_acumuladas": _r(retenciones_acumuladas),
+        # Al pasar el tope deja el régimen a partir del ejercicio siguiente (art. 206, segundo párrafo).
+        "excede_limite_resico": ingresos_acumulados > LIMITE_INGRESOS_RESICO_PM,
+        "isr_a_pagar": max(_r(pagar), CERO),
+    }
+
+
 def isr_pf_actividad_empresarial(ingresos_acumulados: Decimal, deducciones_acumuladas: Decimal, mes: int,
                                  pagos_provisionales_previos: Decimal = CERO,
                                  retenciones_acumuladas: Decimal = CERO,

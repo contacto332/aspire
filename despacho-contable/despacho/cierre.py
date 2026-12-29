@@ -34,7 +34,7 @@ class ConfigCliente:
     rfc: str
     carpeta_xml: str
     nombre: str = ""
-    regimen: str = "pm"  # pm | pf_empresarial | resico_pf | no_lucrativa
+    regimen: str = "pm"  # pm | pf_empresarial | resico_pf | resico_pm | no_lucrativa
     estado_cuenta: str | None = None
     columnas_banco: dict[str, str] = field(default_factory=dict)
     catalogo: str | None = None
@@ -67,7 +67,7 @@ class ConfigCliente:
     remanente_ficto_previo: str | None = None
     # Donataria autorizada: el tope de ingresos por actividades distintas a sus fines es 10%, no 5%.
     donataria_autorizada: bool = False
-    # Sólo pf_empresarial. Activos que se deducen por porcentajes anuales (ver inversiones.py) y parte
+    # Sólo pf_empresarial y resico_pm. Activos que se deducen por porcentajes anuales (ver inversiones.py) y parte
     # deducible de la nómina exenta: "0.47", o "0.53" si no disminuyeron las prestaciones.
     inversiones: list[dict] = field(default_factory=list)
     factor_nomina_exenta: str = "0.47"
@@ -208,12 +208,16 @@ _ACUMULADOS_OBLIGATORIOS = set(_ACUMULADOS) - {"ptu_pagada_previa"}
 _CAMPOS_POR_REGIMEN = {
     "pm": ["ingresos_acumulados_previos", "pagos_provisionales_previos", "retenciones_isr_previas",
            "ptu_pagada_previa"],
-    # Las deducciones sólo entran al pago provisional de personas físicas.
+    # Las deducciones sólo entran en los pagos provisionales sobre flujo de efectivo.
     "pf_empresarial": ["ingresos_acumulados_previos", "deducciones_acumuladas_previas", "pagos_provisionales_previos",
                        "retenciones_isr_previas", "ptu_pagada_previa"],
+    "resico_pm": ["ingresos_acumulados_previos", "deducciones_acumuladas_previas", "pagos_provisionales_previos",
+                  "retenciones_isr_previas", "ptu_pagada_previa"],
     "no_lucrativa": ["ingresos_acumulados_previos", "ingresos_gravados_previos", "remanente_ficto_previo"],
 }
 _REGIMENES_ACUMULATIVOS = set(_CAMPOS_POR_REGIMEN)
+# Pagos provisionales sobre flujo de efectivo que restan gastos, nómina e inversiones.
+_REGIMENES_CON_DEDUCCIONES = {"pf_empresarial", "resico_pm"}
 
 
 def _acumulados_previos(cfg: ConfigCliente, carpeta_cliente: Path, anio: int, mes: int
@@ -286,7 +290,7 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal
     if cfg.regimen == "resico_pf":
         return impuestos.isr_resico_pf(impuestos.ingresos_cobrados(clasificados, anio, mes),
                                        impuestos.isr_retenido_por_clientes(clasificados, anio, mes))
-    if cfg.regimen == "pf_empresarial":
+    if cfg.regimen in _REGIMENES_CON_DEDUCCIONES:
         if cfg.factor_nomina_exenta not in ("0.47", "0.53"):
             raise ErrorCierre(f"factor_nomina_exenta debe ser \"0.47\" o \"0.53\", no {cfg.factor_nomina_exenta!r}")
         del_mes = {
@@ -294,6 +298,16 @@ def _isr(cfg: ConfigCliente, clasificados, anio, mes, previos: dict[str, Decimal
             "nomina_del_mes": impuestos.nomina_deducible(clasificados, anio, mes, D(cfg.factor_nomina_exenta)),
             "inversiones_del_mes": deduccion_inversiones(cfg.inversiones, anio, mes),
         }
+    if cfg.regimen == "resico_pm":
+        return impuestos.isr_resico_pm(
+            previos["ingresos"] + impuestos.ingresos_cobrados(clasificados, anio, mes),
+            previos["deducciones"] + sum(del_mes.values(), CERO),
+            previos["pagos_provisionales"],
+            previos["retenciones_isr"] + impuestos.isr_retenido_por_clientes(clasificados, anio, mes),
+            D(cfg.perdidas_pendientes),
+            ptu_pagada=ptu,
+        ) | del_mes
+    if cfg.regimen == "pf_empresarial":
         return impuestos.isr_pf_actividad_empresarial(
             previos["ingresos"] + impuestos.ingresos_cobrados(clasificados, anio, mes),
             previos["deducciones"] + sum(del_mes.values(), CERO),
@@ -388,9 +402,14 @@ def cierre_mensual(cfg: ConfigCliente, anio: int, mes: int, salida: str | Path,
                       f"multiplicó por la proporción "
                       f"{iva.proporcion_acreditamiento}. Se aplicó a todos los gastos; revisa si alguno es exclusivo de "
                       "actos gravados o exentos, o si hay ingresos que excluye el art. 5-C LIVA")
-    if cfg.regimen == "pf_empresarial":
-        if aviso := impuestos.aviso_tarifa(anio):
-            avisos.append(aviso)
+    if cfg.regimen == "pf_empresarial" and (aviso := impuestos.aviso_tarifa(anio)):
+        avisos.append(aviso)
+    if cfg.regimen == "resico_pm" and isr["excede_limite_resico"]:
+        avisos.append(f"Los ingresos cobrados del año ({isr['ingresos_acumulados']}) pasan de "
+                      f"{impuestos.LIMITE_INGRESOS_RESICO_PM:,.0f} (art. 206 LISR): el cliente deja el RESICO y tributa "
+                      f"en el Título II a partir de {anio + 1}. Presenta el aviso de actualización a más tardar el "
+                      f"31 de enero de {anio + 1}")
+    if cfg.regimen in _REGIMENES_CON_DEDUCCIONES:
         avisos += [f"Compra de activo {k.cfdi.uuid} de {k.contraparte_rfc} (uso {k.cfdi.uso_cfdi}) sin registrar en "
                    "'inversiones': no se está deduciendo en ISR"
                    for k in facturas_sin_registrar(clasificados, anio, mes, cfg.inversiones)]
