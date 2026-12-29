@@ -33,10 +33,14 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
                 metodo="PUE", forma="03", uso="G03", tasa="0.16", ret_isr="0", ret_iva="0",
                 nombre_emisor="EMISOR", nombre_receptor="RECEPTOR", folio="1", moneda="MXN",
                 tipo_cambio="1", relacionado: str | None = None, ieps="0", descripcion="Servicio",
-                tipo_relacion="01", exento=False) -> tuple[str, bytes]:
-    """``exento``: el concepto lleva IVA con TipoFactor "Exento" en vez de tasa."""
+                tipo_relacion="01", exento=False, no_objeto=False) -> tuple[str, bytes]:
+    """``exento``: el concepto lleva IVA con TipoFactor "Exento" en vez de tasa.
+
+    ``no_objeto``: el concepto lleva ObjetoImp="01" y el comprobante no trae nodo de impuestos,
+    como un donativo o una cuota de asociado.
+    """
     sub = Decimal(subtotal)
-    tasa = "0" if exento else tasa
+    tasa = "0" if exento or no_objeto else tasa
     imp_ieps = Decimal(ieps)
     iva = (sub * Decimal(tasa)).quantize(Decimal("0.01"))
     r_isr, r_iva = Decimal(ret_isr), Decimal(ret_iva)
@@ -44,6 +48,9 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
     impuestos = _imp(iva, sub, r_isr, r_iva, f"{Decimal(tasa):.6f}", imp_ieps)
     if exento:
         impuestos = impuestos.replace('TipoFactor="Tasa" TasaOCuota="0.000000" Importe="0.00"', 'TipoFactor="Exento"')
+    objeto_imp = "02"
+    if no_objeto:
+        impuestos, objeto_imp = "", "01"
     u = _u(semilla)
     rel = (f'<cfdi:CfdiRelacionados TipoRelacion="{tipo_relacion}"><cfdi:CfdiRelacionado UUID="{relacionado}"/>'
            f'</cfdi:CfdiRelacionados>'
@@ -56,7 +63,8 @@ def comprobante(*, semilla: str, tipo: str, fecha: str, emisor: str, receptor: s
            f'<cfdi:Receptor Rfc="{receptor}" Nombre="{nombre_receptor}" DomicilioFiscalReceptor="64000" '
            f'RegimenFiscalReceptor="601" UsoCFDI="{uso}"/>'
            f'<cfdi:Conceptos><cfdi:Concepto ClaveProdServ="84111506" Cantidad="1" ClaveUnidad="E48" '
-           f'Descripcion="{descripcion}" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="02"/></cfdi:Conceptos>'
+           f'Descripcion="{descripcion}" ValorUnitario="{sub:.2f}" Importe="{sub:.2f}" ObjetoImp="{objeto_imp}"/>'
+           f'</cfdi:Conceptos>'
            f'{impuestos}'
            f'<cfdi:Complemento><tfd:TimbreFiscalDigital Version="1.1" UUID="{u}" FechaTimbrado="{fecha}"/>'
            f'</cfdi:Complemento></cfdi:Comprobante>')

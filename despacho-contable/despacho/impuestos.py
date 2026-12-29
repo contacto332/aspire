@@ -66,26 +66,52 @@ class ResultadoIVA:
         return asdict(self)
 
 
-def proporcion_acreditamiento(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal | None:
-    """Actos gravados / (gravados + exentos) cobrados en el mes, a cuatro decimales.
+def _no_objeto(c) -> Decimal:
+    """Importe de los conceptos "no objeto de impuesto" (ObjetoImp 01) de un CFDI, en MXN.
+
+    Un donativo o una cuota llega así::
+
+        <cfdi:Concepto ClaveProdServ="84101600" Descripcion="Donativo" Importe="50000.00" ObjetoImp="01"/>
+
+    Toma el Importe sin restar descuentos por concepto, que estos comprobantes casi nunca traen.
+    """
+    return c.mxn(sum((Decimal(x["importe"] or "0") for x in c.conceptos if x.get("objeto_imp") == "01"), CERO))
+
+
+def _no_objeto_pago(k: Clasificado) -> Decimal:
+    """Monto de un complemento que paga sólo facturas no objeto (sin Totales de base; ver ``_base_pago``)."""
+    t = k.cfdi.pagos_totales
+    if any(t.get(f"TotalTrasladosBaseIVA{x}", CERO) for x in ("16", "8", "0", "Exento")):
+        return CERO
+    return sum((p.monto_mxn for p in k.cfdi.pagos), CERO)
+
+
+def proporcion_acreditamiento(clasificados: list[Clasificado], anio: int, mes: int,
+                              incluir_no_objeto: bool = False) -> Decimal | None:
+    """Actos gravados / (gravados + exentos [+ no objeto]) cobrados en el mes, a cuatro decimales.
 
     Criterio del despacho: sólo se calcula si hubo ingresos exentos; si no, devuelve ``None``. La
     tasa 0% cuenta como gravada. No distingue los valores que el art. 5-C LIVA excluye (venta de
-    activos fijos, por ejemplo) ni considera los actos no objeto del impuesto.
+    activos fijos, por ejemplo).
+
+    Con ``incluir_no_objeto`` (personas morales con fines no lucrativos) también cuentan en el total
+    los ingresos no objeto del impuesto, como donativos y cuotas: el art. 5o. fr. V inciso c) LIVA
+    los incluye por remisión al art. 4o.-A. Si no hay actos gravados la proporción es 0 y todo el
+    IVA de los gastos se va al gasto, que es lo que pasa en una entidad sólo con donativos.
     """
     gravado = exento = CERO
     for k in filtrar_periodo(clasificados, anio, mes):
         c = k.cfdi
         if k.categoria == INGRESO and c.metodo_pago != "PPD":
             gravado += c.base_iva()
-            exento += c.base_iva(exento=True)
+            exento += c.base_iva(exento=True) + (_no_objeto(c) if incluir_no_objeto else CERO)
         elif k.categoria == NC_EMITIDA and k.afecta_flujo:
             gravado -= c.base_iva()
-            exento -= c.base_iva(exento=True)
+            exento -= c.base_iva(exento=True) + (_no_objeto(c) if incluir_no_objeto else CERO)
         elif k.categoria == COBRO:
             t = c.pagos_totales
             gravado += sum((t.get(f"TotalTrasladosBaseIVA{x}", CERO) for x in ("16", "8", "0")), CERO)
-            exento += t.get("TotalTrasladosBaseIVAExento", CERO)
+            exento += t.get("TotalTrasladosBaseIVAExento", CERO) + (_no_objeto_pago(k) if incluir_no_objeto else CERO)
     if exento <= CERO:
         return None
     gravado = max(gravado, CERO)
@@ -93,7 +119,7 @@ def proporcion_acreditamiento(clasificados: list[Clasificado], anio: int, mes: i
 
 
 def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
-                 saldo_a_favor_anterior: Decimal = CERO) -> ResultadoIVA:
+                 saldo_a_favor_anterior: Decimal = CERO, incluir_no_objeto: bool = False) -> ResultadoIVA:
     """IVA mensual con base en flujo de efectivo (arts. 1-B y 5-D LIVA).
 
     - Facturas PUE: se consideran cobradas/pagadas en el mes de emisión.
@@ -104,6 +130,7 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
     - IVA de gastos marcados como no deducibles se reporta como no acreditable.
     - Con ingresos exentos en el mes, el acreditable se multiplica por la proporción. Se aplica
       a todos los gastos: el CFDI no dice cuáles son exclusivos de actos gravados o exentos.
+      ``incluir_no_objeto`` suma a esos ingresos los no objeto (ver ``proporcion_acreditamiento``).
     """
     trasladado = ret_clientes = acreditable = no_acreditable = ret_terceros = CERO
     for k in filtrar_periodo(clasificados, anio, mes):
@@ -135,7 +162,7 @@ def calcular_iva(clasificados: list[Clasificado], anio: int, mes: int,
 
     # Se redondea antes de restar para que la póliza de cierre de IVA cuadre al centavo.
     trasladado, ret_clientes, acreditable = _r(trasladado), _r(ret_clientes), _r(acreditable)
-    proporcion = proporcion_acreditamiento(clasificados, anio, mes)
+    proporcion = proporcion_acreditamiento(clasificados, anio, mes, incluir_no_objeto)
     por_proporcion = CERO
     if proporcion is not None:
         por_proporcion = acreditable - _r(acreditable * proporcion)
@@ -217,6 +244,77 @@ def ptu_pagada(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:
         if k.categoria == NOMINA and n and n.fecha_pago[:7] == f"{anio}-{mes:02d}":
             total += n.ptu
     return _r(total)
+
+
+def ingresos_gravados_iva(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:
+    """Valor de los actos gravados de IVA (16%, 8% y 0%) cobrados en el mes, sin IVA."""
+    total = CERO
+    for k in filtrar_periodo(clasificados, anio, mes):
+        c = k.cfdi
+        if k.categoria == INGRESO and c.metodo_pago != "PPD":
+            total += c.base_iva()
+        elif k.categoria == NC_EMITIDA and k.afecta_flujo:
+            total -= c.base_iva()
+        elif k.categoria == COBRO:
+            total += sum((c.pagos_totales.get(f"TotalTrasladosBaseIVA{x}", CERO) for x in ("16", "8", "0")), CERO)
+    return _r(total)
+
+
+def erogaciones_no_deducibles(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:
+    """Gastos pagados en el mes que no cumplen requisitos de deducción, con su IVA.
+
+    Para una persona moral con fines no lucrativos son remanente distribuible ficto (art. 79,
+    penúltimo párrafo LISR). Se suma el IVA porque en esas entidades sigue la suerte del gasto.
+    """
+    total = CERO
+    for k in filtrar_periodo(clasificados, anio, mes):
+        c = k.cfdi
+        if k.categoria == GASTO and c.metodo_pago != "PPD" and not k.deducible:
+            total += c.subtotal_neto_mxn + c.iva_trasladado()
+        elif k.categoria == PAGO and k.fraccion_no_deducible:
+            total += (_base_pago(k) + _iva_pago(k)[0]) * k.fraccion_no_deducible
+    return _r(total)
+
+
+# Art. 80 LISR, párrafos quinto y sexto: tope de ingresos por actividades distintas a sus fines.
+LIMITE_ACTIVIDADES_DISTINTAS = Decimal("0.05")
+LIMITE_ACTIVIDADES_DISTINTAS_DONATARIA = Decimal("0.10")
+
+
+def isr_no_lucrativa(ingresos_acumulados: Decimal, gravados_acumulados: Decimal, remanente_ficto: Decimal,
+                     *, anio: int, donataria: bool = False) -> dict:
+    """Papel de trabajo mensual de una persona moral con fines no lucrativos (Título III LISR).
+
+    No hay pago provisional de ISR. El cálculo vigila dos cosas del ejercicio:
+
+    - Remanente distribuible ficto (art. 79, penúltimo y último párrafos): los gastos no deducibles
+      causan ISR a la tasa máxima de la tarifa del art. 152, como impuesto definitivo que se entera a
+      más tardar en febrero del año siguiente. Se muestra como estimación acumulada.
+    - Ingresos por actividades distintas a sus fines (art. 80): si pasan del 5% de los ingresos
+      del ejercicio (10% en donatarias autorizadas), esa utilidad paga ISR conforme al Título II.
+      El CFDI no dice qué ingreso es ajeno a los fines; se usan los ingresos gravados de IVA como
+      aproximación, que el contador confirma.
+    """
+    # El último renglón de la tarifa de art. 96 lleva la misma tasa máxima que la del art. 152.
+    tasa_maxima = max(cargar_tarifa(anio))[2]
+    limite = LIMITE_ACTIVIDADES_DISTINTAS_DONATARIA if donataria else LIMITE_ACTIVIDADES_DISTINTAS
+    porcentaje = (gravados_acumulados / ingresos_acumulados).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) \
+        if ingresos_acumulados > 0 else CERO
+    return {
+        "regimen": "PM con fines no lucrativos (Título III LISR)",
+        "ingresos_acumulados": _r(ingresos_acumulados),
+        "ingresos_gravados_iva_acumulados": _r(gravados_acumulados),
+        "porcentaje_gravados": porcentaje,
+        "limite_actividades_distintas": limite,
+        # Se comparan los importes: el porcentaje redondeado a cuatro decimales esconde un excedente mínimo.
+        "excede_limite": gravados_acumulados > ingresos_acumulados * limite,
+        "remanente_ficto_acumulado": _r(remanente_ficto),
+        "tasa_remanente_ficto": tasa_maxima,
+        "isr_remanente_ficto_estimado": _r(remanente_ficto * tasa_maxima),
+        "ptu_pagada": CERO,
+        # Sin pago provisional: el remanente ficto se entera en febrero del año siguiente.
+        "isr_a_pagar": CERO,
+    }
 
 
 def isr_retenido_por_clientes(clasificados: list[Clasificado], anio: int, mes: int) -> Decimal:

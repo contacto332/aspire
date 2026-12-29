@@ -23,6 +23,8 @@ Pide lo que falte: RFC, régimen, mes, carpeta de XML (emitidos y recibidos), es
 |---|---|
 | `estado_cuenta` | CSV del banco de ese mes |
 | `ingresos_acumulados_previos`, `deducciones_acumuladas_previas`, `retenciones_isr_previas` | Sólo en el primer mes que se procesa (acumulado **hasta el mes anterior**); después se arrastran del cierre anterior |
+| `ingresos_gravados_previos`, `remanente_ficto_previo` (no_lucrativa) | Sólo en el primer mes que se procesa: ingresos gravados de IVA y gastos no deducibles del ejercicio hasta el mes anterior; después se arrastran |
+| `donataria_autorizada` (no_lucrativa) | `true` si tiene autorización para recibir donativos deducibles: el tope de actividades distintas sube de 5% a 10% |
 | `ptu_pagada_previa` | Sólo en el primer mes que se procesa, si ya se pagó PTU en el ejercicio sin recibos de nómina en la carpeta; después sale de las nóminas con percepción 003 |
 | `pagos_provisionales_previos` | En el primer mes, lo presentado en el ejercicio. Después, sólo si lo presentado difiere de lo calculado: captura el total realmente pagado |
 | `inversiones` (pf_empresarial) | Activos con fecha de inicio, monto deducible y tasa anual; los da el contador. Consérvalos en la cartera de cada mes |
@@ -92,7 +94,9 @@ Si falta `openpyxl`, la herramienta genera un CSV por hoja. La diferencia de la 
 | Factura con anticipo (relación 07) sin la nota de crédito | Busca o pide la nota con forma 30. Hasta tenerla, el anticipo sigue abierto y el gasto queda completo |
 | Póliza descuadrada | Suele traer impuestos locales: revisión manual |
 | DIOT TXT: … | Corrige antes de cargar; el SAT rechaza el archivo completo |
-| Hubo ingresos exentos: … proporción | Reporta la proporción y pregunta si algún gasto es exclusivo de actos gravados o exentos, o si se vendió un activo fijo. La herramienta la aplica a todos los gastos |
+| Hubo ingresos exentos (o no objeto): … proporción | Reporta la proporción y pregunta si algún gasto es exclusivo de actos gravados o exentos, o si se vendió un activo fijo. La herramienta la aplica a todos los gastos |
+| Gastos no deducibles por …: … remanente distribuible ficto (no_lucrativa) | Reporta proveedor e importe; el contador decide si se corrige el comprobante o se provisiona el ISR del 35% que se entera en febrero |
+| Los ingresos gravados de IVA son …% … art. 80 LISR (no_lucrativa) | Pregunta qué ingresos son por actividades distintas a sus fines: la herramienta sólo aproxima con los gravados de IVA |
 | Compra de activo … sin registrar en 'inversiones' | Pide fecha de inicio de uso, monto deducible y tasa. Se deduce en ISR a partir de que la registres |
 | El ISR usa la tarifa de … | La tarifa de ese ejercicio está sin revisar: pide el Anexo 8 vigente y entrega como "Detenido" |
 | Movimiento sin CFDI | Pregunta qué es; se registra como póliza manual |
