@@ -70,7 +70,7 @@ El resultado queda en `ejemplos/salida/<RFC>/<AAAA-MM>/`:
 
 4. Ejecuta `python3 -m despacho lote cartera.json`.
 
-Valores de `regimen`: `pm`, `pf_empresarial` o `resico_pf`.
+Valores de `regimen`: `pm`, `pf_empresarial`, `resico_pf` o `no_lucrativa`.
 
 **Acumulados de ISR.** El ejemplo arranca en noviembre, por eso trae los acumulados hasta octubre. Si cierras los meses en orden, captúralos sólo en el primer mes que procesas: cada cierre deja `acumulados_isr.json` (ingresos, deducciones, pagos provisionales y retenciones del ejercicio) y el mes siguiente parte de ahí. En enero empiezan en 0.
 
@@ -130,6 +130,17 @@ La PTU pagada en el ejercicio se resta en el pago provisional. Se toma de los CF
 - **Primer mes que se procesa:** si la PTU se pagó antes, captura `ptu_pagada_previa` (total pagado en el ejercicio hasta el mes anterior). Sin cierre anterior ni captura se toma 0, sin aviso, porque casi ningún mes la trae.
 
 Texto de la LISR consultado con última reforma DOF 13-11-2026 ([Cámara de Diputados](https://www.diputados.gob.mx/LeyesBiblio/pdf/LISR.pdf)).
+
+### Personas morales con fines no lucrativos (Título III)
+
+Con `"regimen": "no_lucrativa"` el cierre no calcula pago provisional de ISR (`isr_a_pagar` es 0). La hoja ISR es el papel de trabajo del ejercicio:
+
+- **Remanente distribuible ficto (art. 79, penúltimo párrafo LISR):** los gastos pagados que no son deducibles, con su IVA, se acumulan en el año. Causan ISR a la tasa máxima de la tarifa del art. 152 (35% en 2026) como impuesto definitivo, que se entera a más tardar en febrero del año siguiente. La hoja muestra el estimado; el cierre avisa cada mes que aparece uno. Los préstamos a socios y las omisiones de ingresos también son remanente ficto, pero no se ven en los CFDI: agrégalos como póliza manual y revísalos al cierre del año.
+- **Ingresos por actividades distintas a sus fines (art. 80 LISR):** si pasan del 5% de los ingresos del ejercicio (10% con `"donataria_autorizada": true`), esa utilidad paga ISR conforme al Título II. El CFDI no dice qué ingreso es ajeno a los fines; la herramienta usa los ingresos gravados de IVA como aproximación y avisa cuando pasan el tope. Confírmalo con el contador.
+- **IVA:** los donativos y cuotas no objeto del impuesto (conceptos con `ObjetoImp` 01) entran en la proporción de acreditamiento, como ordena el art. 5o. fr. V inciso c) LIVA por remisión al art. 4o.-A. Una entidad sólo con donativos queda con proporción 0: todo el IVA de sus gastos se va al gasto y no hay saldo a favor.
+- **Acumulados:** se arrastran entre meses los ingresos, los ingresos gravados de IVA y el remanente ficto. En el primer mes que se procesa captura `ingresos_acumulados_previos`, `ingresos_gravados_previos` y `remanente_ficto_previo`.
+
+Las retenciones (sueldos, honorarios, arrendamiento), la DIOT, las pólizas, la balanza y el importable a COI salen igual que en los demás regímenes. Texto consultado: LISR con última reforma DOF 13-11-2026 y LIVA con última reforma DOF 12-11-2021 ([Cámara de Diputados](https://www.diputados.gob.mx/LeyesBiblio/pdf/LIVA.pdf)).
 
 ### Pólizas manuales y saldos iniciales
 
